@@ -1,0 +1,6 @@
+dist/
+*.o
+*.res
+*.exe
+*.dll
+*.zip
