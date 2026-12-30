@@ -1,0 +1,18 @@
+VERRE LIQUIDE
+
+1. Extrais tout le dossier (l'appli a besoin de VerreLiquide.dll à côté d'elle).
+2. Lance "Verre liquide.exe". Tout est éteint au départ.
+3. Allume un effet, puis clique sur Personnaliser.
+
+En cas de souci
+- Ctrl + clic droit : menu normal de Windows.
+- Bouton "Tout couper", ou Quitter : Windows retrouve son apparence normale.
+- Si l'Explorateur ne répond plus : Ctrl+Maj+Échap, puis termine "Verre liquide".
+
+Mettre à jour ou supprimer
+Quitte l'appli, puis redémarre l'Explorateur (ou le PC) avant de remplacer ou d'effacer
+VerreLiquide.dll : Windows garde ce fichier ouvert jusque-là.
+Avant de supprimer, éteins aussi "Lancer avec Windows".
+
+Code : dossier "code". Il utilise MinHook de Tsuda Kageyu (licence dans code/minhook).
+Le remplacement du menu de Windows 11 reprend une technique du mod Windhawk de m417z.
