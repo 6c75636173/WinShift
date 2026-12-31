@@ -9,7 +9,10 @@ static bool cibleActive() {
     wchar_t exe[MAX_PATH] = L"";
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     const wchar_t* n = wcsrchr(exe, L'\\');
-    return lireValeur(L"cible." + minuscules(n ? n + 1 : exe)) == L"1";
+    std::wstring p = lireValeur(L"cible." + minuscules(n ? n + 1 : exe));
+    g_porteeMenus = p != L"f";
+    g_porteeFenetres = p != L"m";
+    return p == L"1" || p == L"m" || p == L"f";
 }
 // On ne branche que les fonctions utiles aux effets allumés : le reste du logiciel n'est pas touché.
 static void brancher(bool menus, bool classique, bool fenetres) {
@@ -66,11 +69,11 @@ static DWORD WINAPI travail(void*) {
         Sleep(30);  // regroupe les réglages modifiés d'un coup
     }
 }
-extern "C" __declspec(dllexport) LRESULT CALLBACK VerreLiquideEntree(int code, WPARAM w, LPARAM l) {
+extern "C" __declspec(dllexport) LRESULT CALLBACK WinShiftEntree(int code, WPARAM w, LPARAM l) {
     static std::atomic<bool> fait{false};
     if (code >= 0 && !fait.exchange(true)) {
         HMODULE m;
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)VerreLiquideEntree, &m);
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)WinShiftEntree, &m);
         if (HANDLE t = CreateThread(nullptr, 64 * 1024, travail, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)) CloseHandle(t);
     }
     return CallNextHookEx(nullptr, code, w, l);

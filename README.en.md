@@ -2,33 +2,35 @@
 
 <img src="docs/icone.png" width="96" alt="">
 
-# Verre liquide
+# WinShift
 
-**Liquid glass for Windows context menus and windows.**
-Lightweight native C++, no account, no network. Everything is off by default. The app itself is in French.
+**A liquid glass taskbar, context menus and windows for Windows 11.**
+Native C++, no account, no network. Everything is off by default. The app itself is in French.
 
-[Download](../../releases/latest) · [Français](README.md)
+[Download](https://github.com/6c75636173/WinShift/releases/latest) · [Français](README.md)
 
-<img src="docs/banniere.png" alt="Two liquid glass menus">
+<img src="docs/bureau.jpg" alt="A desktop with the WinShift taskbar">
 
 </div>
 
 ## Features
 
-- **Glass menus** with blur, edge refraction, a light rim and a hover pill
-- **Full Windows 11 context menu**, without "Show more options"
-- **Windows**: corner shape, border, glass, Mica or coloured title bar, dark title bar
-- **Five editable themes**, live preview, shareable `.verre` style files
-- **Full-screen pause** that detaches every effect while you play
+- **Taskbar**: pinned and running apps, app launcher with search, control centre with per-app volume, music and Discord call bubbles, icon zoom, window previews, auto-hide, multiple monitors
+- **Context menus**: five editable themes, full Windows 11 menu, middle-click an entry to hide it
+- **Windows**: corners, borders, title bars, active window colour, keyboard shortcuts
+- **Performance**: memory view, battery saver, full-screen pause
+- **Shareable styles** in small `.winshift` files
 
-<div align="center"><img src="docs/themes.gif" alt="The five themes"></div>
+<div align="center"><img src="docs/zoom.gif" alt="Icons growing under the cursor"></div>
+
+<sub>Screenshots come from a test environment with demo apps, music and call.</sub>
 
 ## Install
 
-1. Get `VerreLiquide.zip` from the [latest release](../../releases/latest) and extract the **whole** folder.
-2. Run `VerreLiquide.exe` and turn on an effect.
+1. Get `WinShift.zip` from the [latest release](https://github.com/6c75636173/WinShift/releases/latest) and extract the **whole** folder.
+2. Run `WinShift.exe` and turn on an effect.
 
-The app is unsigned, so Windows may show a warning. Keep your protection on. You can also build it yourself:
+The app is unsigned, so Windows may show a warning. Keep your protection on. You can also build it yourself on Ubuntu 24.04 or WSL:
 
 ```sh
 sudo apt install g++-mingw-w64-x86-64-posix
@@ -38,18 +40,14 @@ sh compiler.sh
 > [!WARNING]
 > Do not add online games to the program list. Anti-cheat software may react to a modified process.
 
-## Memory
-
-Images are freed when the window closes, the engine loads only once an effect is on, and only the functions you need are hooked. Private memory measured under Wine 9: 14.3 MB with the window open, **8.7 MB** in the background, against 4.6 MB for a nearly empty program. Figures on Windows will differ; the *Performances* page shows yours.
-
 ## How it works
 
-The app loads `VerreLiquide.dll` into the programs **you** choose, File Explorer only by default, then redraws the real Windows menu. Everything goes back to normal when the app quits or crashes. **Ctrl + right-click** always opens the regular Windows menu.
+The taskbar is a WinShift window; the Windows one is only hidden. For glass menus, `WinShift.dll` is loaded into the programs **you** choose, File Explorer only by default. Everything goes back to normal when the app quits, and a small helper process restores the Windows taskbar after a crash. **Ctrl + right-click** always opens the regular menu.
 
-Menus drawn by apps themselves (browsers, Discord, VS Code), menu bars, 32-bit programs and elevated programs are not supported.
+This is beta software. Create a restore point before replacing your taskbar.
 
 ## Credits
 
-[MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD 2-Clause), and two [Windhawk](https://windhawk.net) mods for Windows 11 menu techniques: *Classic context menu on Windows 11* and *Disable Immersive Context Menus*.
+[MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD 2-Clause), two [Windhawk](https://windhawk.net) mods for Windows 11 menu techniques, and [Glass Dock](https://github.com/Nixouuu/glass-dock) by Nixouuu as inspiration for the taskbar. WinShift's code and artwork are original.
 
-Independent project, not affiliated with Microsoft or Apple. [MIT](LICENSE).
+Independent project, not affiliated with Microsoft, Apple or Discord. [MIT](LICENSE).

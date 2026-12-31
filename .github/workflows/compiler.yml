@@ -16,10 +16,10 @@ jobs:
       - run: |
           cp LICENSE src/minhook/LICENSE.txt dist/ 2>/dev/null || true
           mv dist/LICENSE.txt dist/LICENSE-MinHook.txt
-          cd dist && zip ../VerreLiquide.zip * && sha256sum *.exe *.dll
+          cd dist && zip ../WinShift.zip * && sha256sum *.exe *.dll
       - uses: actions/upload-artifact@v4
-        with: { name: VerreLiquide, path: dist }
-      # Un tag « v1.1.0 » publie tout seul la version
+        with: { name: WinShift, path: dist }
+      # Un tag « v2.0.0 » publie tout seul la version
       - if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release create "$GITHUB_REF_NAME" VerreLiquide.zip --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" WinShift.zip --generate-notes
         env: { GH_TOKEN: "${{ github.token }}" }

@@ -1,4 +1,4 @@
-// Effets de Verre liquide : menus et fenêtres. Inclus par moteur.cpp (dans les logiciels visés) et par appli.cpp (aperçu).
+// Effets de WinShift : menus et fenêtres. Inclus par moteur.cpp (dans les logiciels visés) et par appli.cpp (aperçu).
 // Le passage par IUnknown_QueryService pour écarter le nouveau menu de Windows 11
 // vient du mod « Classic context menu on Windows 11 » de m417z, et l'astuce
 // SPI_GETSCREENREADER du mod « Disable Immersive Context Menus ». Merci à eux.
@@ -22,7 +22,10 @@
 enum class Style { Sombre, Clair, Transparent };
 
 struct Reglages {
-    bool menus, classique, icones, ombre, animation, ctrl, sansRaccourcis, sansTraits;
+    bool menus, classique, icones, ombre, animation, ctrl, sansRaccourcis, sansTraits, gras, molette;
+    std::wstring police, ouverture;
+    std::vector<std::wstring> masquees;
+    int grain, ombreForce, largeur;
     std::wstring style, styleSurvol;
     int opacite, flou, liquide, arrondi, ligne, lisereMenu, saturation, texte, marge, delai, vitesse;
     COLORREF survol, teinte;
@@ -59,6 +62,15 @@ static COLORREF lireCouleur(const std::wstring& s, COLORREF defaut) {
     return RGB((v >> 16) & 255, (v >> 8) & 255, v & 255);
 }
 
+static std::vector<std::wstring> decouperListe(const std::wstring& s) {
+    std::vector<std::wstring> r;
+    for (size_t i = 0, j; i < s.size(); i = j + 1) {
+        j = std::min(s.find(L'|', i), s.size());
+        if (j > i) r.push_back(s.substr(i, j - i));
+    }
+    return r;
+}
+
 static COLORREF accentWindows() {
     DWORD c = 0, t = sizeof c;
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", RRF_RT_REG_DWORD, nullptr, &c, &t) == ERROR_SUCCESS)
@@ -91,6 +103,15 @@ static void chargerReglages() {
     r.sansRaccourcis = Wh_GetIntSetting(L"menus.sansRaccourcis") != 0;
     r.sansTraits = Wh_GetIntSetting(L"menus.sansTraits") != 0;
     r.styleSurvol = texteReglage(L"menus.styleSurvol");
+    r.gras = Wh_GetIntSetting(L"menus.gras") != 0;
+    r.molette = Wh_GetIntSetting(L"menus.molette") != 0;
+    r.police = texteReglage(L"menus.police");
+    r.ouverture = texteReglage(L"menus.ouverture");
+    r.grain = borne(L"menus.grain", 0, 100);
+    r.ombreForce = borne(L"menus.ombreForce", 0, 100);
+    r.largeur = borne(L"menus.largeur", 120, 400);
+    r.masquees = decouperListe(texteReglage(L"menus.masquees"));
+    if (lireValeur(L"appli.eco") == L"1") { r.animation = r.ombre = false; r.grain = 0; r.flou = std::min(r.flou, 6); }  // sur batterie
     t = texteReglage(L"menus.teinte");
     r.teintePerso = lireCouleur(t, 0) == lireCouleur(t, 1);  // vrai seulement si le code couleur est valide
     r.teinte = lireCouleur(t, 0);
@@ -228,8 +249,8 @@ static Palette palette(const Reglages& r) {
 static float luminance(uint32_t c) { return (((c >> 16) & 255) * .299f + ((c >> 8) & 255) * .587f + (c & 255) * .114f) / 255; }
 
 // Fabrique la plaque de verre. "fond" est la capture de l'écran, avec une marge "m" autour du panneau l x h.
-static void verre(Image& fond, Image& sortie, int m, int l, int h, float ech, const Reglages& r, const Palette& pal) {
-    flouter(fond, (int)(r.flou * ech / 2 + .5f));
+static void verre(Image& fond, Image& sortie, int m, int l, int h, float ech, const Reglages& r, const Palette& pal, bool dejaFlou = false) {
+    if (!dejaFlou) flouter(fond, (int)(r.flou * ech / 2 + .5f));
     // Lisibilité : on renforce la teinte si l'arrière-plan est trop proche de la couleur du texte
     std::vector<float> lum;
     for (int y = m; y < m + h; y += 6)
@@ -252,7 +273,7 @@ static void verre(Image& fond, Image& sortie, int m, int l, int h, float ech, co
             uint32_t s = 0;
             if (r.ombre && d > -1.5f) {
                 float ds = distance(px, py - 5 * ech, (float)l, (float)h, ray), k = std::clamp(1 - ds / (m - 6 * ech), 0.f, 1.f);
-                s = pre(RGB(0, 0, 0), k * k * .34f);
+                s = pre(RGB(0, 0, 0), k * k * .0068f * r.ombreForce);
             }
             float c = couverture(d);
             if (c > 0) {
@@ -267,6 +288,12 @@ static void verre(Image& fond, Image& sortie, int m, int l, int h, float ech, co
                 float R = (float)((q >> 16) & 255), G = (float)((q >> 8) & 255), B = (float)(q & 255), g = R * .299f + G * .587f + B * .114f;
                 auto fin = [&](float v, float t) { v = std::clamp(g + (v - g) * sat, 0.f, 255.f); return v + (t - v) * op; };
                 R = fin(R, tr); G = fin(G, tg); B = fin(B, tb);
+                if (r.grain) {  // grain discret, comme un verre sablé
+                    uint32_t u = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+                    u = (u ^ (u >> 13)) * 1274126177u;
+                    float b = ((int)((u >> 16) & 255) - 128) * r.grain * .0016f;
+                    R = std::clamp(R + b, 0.f, 255.f); G = std::clamp(G + b, 0.f, 255.f); B = std::clamp(B + b, 0.f, 255.f);
+                }
                 // liseré : plus vif en haut à gauche et en bas à droite, comme une lumière rasante
                 float lis = std::clamp(1.35f * ech + d, 0.f, 1.f), dir = std::fabs(nx * .45f + ny * .89f);
                 float a = std::min(1.f, bordClair * (lis * (.26f + .44f * dir) + std::clamp(1 + d / (9 * ech), 0.f, 1.f) * .07f));
@@ -313,7 +340,7 @@ struct Session {
     float ech = 1;
     HFONT police = nullptr, gras = nullptr, symboles = nullptr;
     std::vector<Panneau*> pile;
-    bool fini = false, clavier = false;
+    bool fini = false, clavier = false, interne = false;  // interne : menu ouvert par WinShift lui-même
     Element choisi;
     HMENU menuChoisi = nullptr;
     ULONGLONG debut = 0, survolDepuis = 0;
@@ -324,7 +351,7 @@ struct Session {
 };
 
 static thread_local Session* t_session = nullptr;
-static const wchar_t kClasse[] = L"LucVerreLiquideMenu";
+static const wchar_t kClasse[] = L"WinShiftMenu";
 static HINSTANCE g_module = nullptr;
 
 static std::wstring minuscules(std::wstring s) {
@@ -382,6 +409,7 @@ static void lireMenu(Session& s, Panneau& p) {
                 nu += t[k];
             }
             e.texte = nu;
+            if (!s.reg.masquees.empty() && !nu.empty() && std::find(s.reg.masquees.begin(), s.reg.masquees.end(), nu) != s.reg.masquees.end()) continue;
             if (s.reg.sansRaccourcis) e.raccourci.clear();
             e.proprio = nu.empty() && (e.type & MFT_OWNERDRAW);
             if (s.reg.icones && !e.bmp) e.glyphe = glyphePour(nu);
@@ -535,7 +563,7 @@ static void preparer(Session& s, Panneau& p) {
     }
     DeleteDC(dc);
     int xt = bord + s.px(12) + (gauche ? icone + s.px(11) : 0), fin = s.px(14) + (fleche ? s.px(18) : 0);
-    p.l = std::clamp(xt + lt + (lr ? lr + s.px(28) : 0) + fin + bord, s.px(150), s.px(620));
+    p.l = std::clamp(xt + lt + (lr ? lr + s.px(28) : 0) + fin + bord, s.px((float)s.reg.largeur), std::max(s.px(620), s.px((float)s.reg.largeur)));
     int y = bord;
     for (auto& e : p.el) {
         e.y = y;
@@ -643,7 +671,7 @@ static void presenter(Session& s, Panneau& p) {
     if (!d) return;
     composer(s, p, d.bits);
     float g = p.alpha;
-    POINT src{}, pos{p.ecran.left - p.m, p.ecran.top - p.m + (int)((1 - g) * -6 * s.ech)};
+    POINT src{}, pos{p.ecran.left - p.m, p.ecran.top - p.m + (int)(s.reg.ouverture == L"fondu" ? 0 : (1 - g) * -6 * s.ech)};
     SIZE z{L, H};
     BLENDFUNCTION b{AC_SRC_OVER, 0, (BYTE)(g * 255), AC_SRC_ALPHA};
     GdiFlush();
@@ -884,6 +912,14 @@ static bool boutonEnfonce() {
     return ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
 }
 
+// Clic molette : l'entrée disparaît des prochains menus. L'appli permet de la remettre.
+static void masquerEntree(const std::wstring& t) {
+    std::wstring l = lireRegistre(L"menus.masquees");
+    if (t.find(L'|') != std::wstring::npos || l.size() > 4000) return;
+    for (auto& x : decouperListe(l)) if (x == t) return;
+    ecrireValeur(L"menus.masquees", l.empty() ? t : l + L"|" + t);
+}
+
 static void boucle(Session& s) {
     HWND premier = GetForegroundWindow();
     DWORD moi = GetCurrentThreadId();
@@ -910,6 +946,9 @@ static void boucle(Session& s) {
                     bool glisse = std::abs(m.pt.x - depart.x) + std::abs(m.pt.y - depart.y) > s.px(8) && GetTickCount64() - s.debut > 250;
                     if ((appuye || glisse) && n >= 0) valider(s, n, i, false);
                     appuye = false;
+                } else if (m.message == WM_MBUTTONUP && s.reg.molette && n >= 0 && i >= 0 && !s.pile[n]->el[i].texte.empty()) {
+                    masquerEntree(s.pile[n]->el[i].texte);
+                    s.fini = true;
                 } else if (m.message == WM_MOUSEWHEEL && n >= 0) {
                     Panneau& p = *s.pile[n];
                     int max = p.contenuH - p.h, d = std::clamp(p.defil - GET_WHEEL_DELTA_WPARAM(m.wParam) * s.px(60) / 120, 0, std::max(0, max));
@@ -936,7 +975,7 @@ static void boucle(Session& s) {
         // Alt+Tab, touche Windows, autre fenêtre qui passe devant
         HWND av = GetForegroundWindow();
         if (av != premier) {
-            if (GetTickCount64() - s.debut < 200 || !av) premier = av;
+            if (GetTickCount64() - s.debut < (s.interne ? 2500u : 200u) || !av) premier = av;
             else if (GetWindowThreadProcessId(av, nullptr) != moi) break;
         }
         // sous-menus : ouverture et fermeture avec un petit délai
@@ -999,16 +1038,18 @@ static void preparerPolices(Session& s) {
     nm.cbSize = sizeof nm;
     SystemParametersInfoW_Orig(SPI_GETNONCLIENTMETRICS, sizeof nm, &nm, 0);
     int corps = s.px((float)s.reg.texte);
-    s.police = creerPolice(nm.lfMenuFont, corps, FW_NORMAL);
-    s.gras = creerPolice(nm.lfMenuFont, corps, FW_SEMIBOLD);
+    const wchar_t* nom = s.reg.police == L"windows" || !policeExiste(s.reg.police.c_str()) ? nullptr : s.reg.police.c_str();
+    s.police = creerPolice(nm.lfMenuFont, corps, s.reg.gras ? FW_SEMIBOLD : FW_NORMAL, nom);
+    s.gras = creerPolice(nm.lfMenuFont, corps, s.reg.gras ? FW_BOLD : FW_SEMIBOLD, nom);
     const wchar_t* sy = policeExiste(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : policeExiste(L"Segoe MDL2 Assets") ? L"Segoe MDL2 Assets" : nullptr;
     if (sy) s.symboles = creerPolice(nm.lfMenuFont, s.px(15), FW_NORMAL, sy);
     else s.reg.icones = false;
 }
 
-static BOOL montrerMenu(HMENU menu, UINT f, int x, int y, HWND w, const RECT* eviter) {
+static BOOL montrerMenu(HMENU menu, UINT f, int x, int y, HWND w, const RECT* eviter, const Reglages* force = nullptr) {
     Session s;
-    s.reg = reglages();
+    s.reg = force ? *force : reglages();
+    s.interne = force != nullptr;
     s.pal = palette(s.reg);
     s.proprietaire = w;
     s.racine = menu;
@@ -1113,7 +1154,7 @@ static DWORD valeurCoins(int c) { return c == 1 ? 2 : c == 2 ? 3 : c == 3 ? 1 : 
 static DWORD texteTitre(COLORREF c) { return GetRValue(c) * .299f + GetGValue(c) * .587f + GetBValue(c) * .114f > 140 ? RGB(20, 22, 28) : RGB(255, 255, 255); }
 using DwmSetWindowAttribute_t = decltype(&DwmSetWindowAttribute);
 static DwmSetWindowAttribute_t DwmSetWindowAttribute_Orig = DwmSetWindowAttribute;
-static const wchar_t kProp[] = L"LucVerreLiquide";  // garde l'état d'origine du mode sombre
+static const wchar_t kProp[] = L"WinShift";  // garde l'état d'origine du mode sombre
 
 static void attribut(HWND h, DWORD a, DWORD v) { DwmSetWindowAttribute_Orig(h, a, &v, sizeof v); }
 
@@ -1187,6 +1228,16 @@ static LRESULT CALLBACK procMenu(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+static bool enregistrerClasse() {
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)procMenu, &g_module);
+    WNDCLASSEXW c{};
+    c.cbSize = sizeof c;
+    c.lpfnWndProc = procMenu;
+    c.hInstance = g_module;
+    c.lpszClassName = kClasse;
+    return RegisterClassExW(&c) != 0;
+}
+
 BOOL Wh_ModInit() {
     chargerReglages();
     wchar_t exe[MAX_PATH] = L"";
@@ -1194,13 +1245,7 @@ BOOL Wh_ModInit() {
     const wchar_t* nom = wcsrchr(exe, L'\\');
     g_explorateur = lstrcmpiW(nom ? nom + 1 : exe, L"explorer.exe") == 0;
 
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)procMenu, &g_module);
-    WNDCLASSEXW c{};
-    c.cbSize = sizeof c;
-    c.lpfnWndProc = procMenu;
-    c.hInstance = g_module;
-    c.lpszClassName = kClasse;
-    if (!RegisterClassExW(&c)) { Wh_Log(L"RegisterClassEx : %u", GetLastError()); return FALSE; }
+    if (!enregistrerClasse()) return FALSE;
 
     WindhawkUtils::SetFunctionHook(TrackPopupMenu, TrackPopupMenu_Hook, &TrackPopupMenu_Orig);
     WindhawkUtils::SetFunctionHook(TrackPopupMenuEx, TrackPopupMenuEx_Hook, &TrackPopupMenuEx_Orig);
