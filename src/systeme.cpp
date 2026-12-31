@@ -26,6 +26,8 @@ template <class T> struct Com {  // pointeur COM minimal
 };
 #define IIDP(x) __uuidof(*(x).p), (x).v()
 
+#include "luminosite.cpp"
+
 static const PROPERTYKEY kAumid = {{0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5};
 static const PROPERTYKEY kDescription = {{0x0CEF7D53, 0xFA64, 0x11D1, {0xA2, 0x03, 0x00, 0x00, 0xF8, 0x1F, 0xED, 0xEE}}, 3};
 
@@ -296,10 +298,10 @@ static std::vector<SonAppli> sonsParAppli() {
     });
     return r;
 }
-static bool appelDiscord() {  // Discord utilise le micro : un appel ou un salon vocal est en cours
+static bool appelDiscord(DWORD* quel = nullptr) {  // Discord utilise le micro : un appel ou un salon vocal est en cours
     bool oui = false;
     parcourirSons(eCapture, [&](DWORD pid, AudioSessionState st, IAudioSessionControl*) {
-        if (st == AudioSessionStateActive && !oui) oui = minuscules(nomFichier(exeDe(pid))).rfind(L"discord", 0) == 0;
+        if (st == AudioSessionStateActive && !oui) { oui = minuscules(nomFichier(exeDe(pid))).rfind(L"discord", 0) == 0; if (oui && quel) *quel = pid; }
     });
     return oui;
 }

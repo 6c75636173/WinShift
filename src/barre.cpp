@@ -107,7 +107,7 @@ static void chargerEpingles() {
         wchar_t w[MAX_PATH];
         GetWindowsDirectoryW(w, MAX_PATH);
         App a;
-        a.nom = L"Explorateur"; a.exe = a.cible = std::wstring(w) + L"\\explorer.exe"; a.aumid = L"Microsoft.Windows.Explorer"; a.epingle = true;
+        a.nom = tr(L"Explorateur"); a.exe = a.cible = std::wstring(w) + L"\\explorer.exe"; a.aumid = L"Microsoft.Windows.Explorer"; a.epingle = true;
         apps.insert(apps.begin(), a);
     }
     sauverEpingles();
@@ -155,10 +155,12 @@ static bool lister() {  // met à jour la liste ; vrai si quelque chose a chang�
     return change || n != apps.size();
 }
 
+#include "icones.cpp"
+
 // --------------------------------------------------------------- Barre Windows
 static void barreWindows(bool montrer) {
     static bool cachee = false;
-    HWND t = FindWindowW(L"Shell_TrayWnd", nullptr);
+    HWND t = vraieBarre();
     if (!t) return;
     APPBARDATA a{};
     a.cbSize = sizeof a;
@@ -178,10 +180,10 @@ static void barreWindows(bool montrer) {
     ShowWindow(t, montrer ? SW_SHOWNA : SW_HIDE);
     for (HWND s = nullptr; (s = FindWindowExW(nullptr, s, L"Shell_SecondaryTrayWnd", nullptr));) ShowWindow(s, montrer ? SW_SHOWNA : SW_HIDE);
 }
-static bool barreWindowsVisible() { HWND t = FindWindowW(L"Shell_TrayWnd", nullptr); return t && IsWindowVisible(t); }
+static bool barreWindowsVisible() { HWND t = vraieBarre(); return t && IsWindowVisible(t); }
 
 // ------------------------------------------------------------------- Le dock
-enum Genre { DEMARRER, APP, TRAIT, CORBEILLE, BUREAU, WINDOWS, SYSTEME, HORLOGE, POCHETTE, MORCEAU, PREC, LECTURE, SUIV, DISCORD };
+enum Genre { DEMARRER, APP, TRAIT, CORBEILLE, BUREAU, WINDOWS, SYSTEME, HORLOGE, POCHETTE, MORCEAU, PREC, LECTURE, SUIV, DISCORD, ICONE };
 struct El { Genre g; int app; float x, l; int pil; };
 struct Pil { float x, l; COLORREF teinte; bool perso; Image plaque; int lp = 0; };
 struct Dock {
@@ -212,6 +214,7 @@ static const wchar_t kDock[] = L"WinShiftBarre", kBord[] = L"WinShiftBord", kVol
 static std::function<void()> ouvrirReglages;
 static void ouvrirVolet(int quoi, Dock& d, float x);
 static void fermerVolet();
+static void afficherVolet();
 static void fermerApercus();
 static void ouvrirApercus(Dock& d, const El& e);
 static int voletOuvert();
@@ -298,8 +301,11 @@ static void disposer(Dock& d, float zoom, std::vector<El>& el, std::vector<Pil>&
     if (actifB(L"dock.corbeille")) icone(CORBEILLE, -1);
     x -= esp;
     bool sys = actifB(L"dock.systeme"), hor = actifB(L"dock.horloge");
-    if (sys || hor || actifB(L"dock.barreWindows")) { x += esp; trait(); x -= esp / 2; }
-    if (actifB(L"dock.barreWindows") && actifB(L"dock.masquerWindows")) mettre(WINDOWS, 26 * e);
+    auto ico = actifB(L"dock.icones") ? iconesVisibles() : std::vector<int>();
+    bool dansBarre = lireValeur(L"dock.icones") == L"barre", fleche = (actifB(L"dock.barreWindows") && actifB(L"dock.masquerWindows")) || (dansBarre ? ico.size() > 10 : !ico.empty());
+    if (sys || hor || fleche || (dansBarre && !ico.empty())) { x += esp; trait(); x -= esp / 2; }
+    if (fleche) mettre(WINDOWS, 26 * e);
+    if (dansBarre) for (size_t i = 0; i < ico.size() && i < 10; i++) mettre(ICONE, 27 * e, ico[i]);
     if (sys) {
         SYSTEM_POWER_STATUS b;
         bool bat = actifB(L"dock.batterie") && GetSystemPowerStatus(&b) && b.BatteryFlag != 128 && b.BatteryLifePercent <= 100;
@@ -313,7 +319,7 @@ static void disposer(Dock& d, float zoom, std::vector<El>& el, std::vector<Pil>&
     fin();
     if (g_appelDepuis) {
         debut(RGB(18, 92, 58), true);
-        mettre(DISCORD, ic * .62f + 9 * e + std::max(largeurTexte(L"Discord", d.gras), largeurTexte(L"0:00:00", d.petit)) + 4 * e);
+        mettre(DISCORD, ic * .62f + 9 * e + std::max(largeurTexte(tr(L"Discord"), d.gras), largeurTexte(L"0:00:00", d.petit)) + 4 * e);
         fin();
     }
     x -= 10 * e;
@@ -323,6 +329,7 @@ static void disposer(Dock& d, float zoom, std::vector<El>& el, std::vector<Pil>&
     for (auto& q : el) q.x += dec;
     for (auto& q : pil) q.x += dec;
 }
+static bool iconesEnVolet() { return actifB(L"dock.icones") && (lireValeur(L"dock.icones") == L"volet" ? !iconesVisibles().empty() : iconesVisibles().size() > 10); }
 static float largeurRepos(Dock& d) {
     std::vector<El> e;
     std::vector<Pil> p;
@@ -363,6 +370,11 @@ static void triangle(Image& im, float x, float y, float t, int sens, COLORREF c)
             float u = (i + .5f - x) * sens, v = std::fabs(j + .5f - y), k = std::clamp((t * .55f - u) * .55f - v + .5f + t * .25f, 0.f, 1.f) * std::clamp(u + t * .75f, 0.f, 1.f);
             if (k > 0 && i >= 0 && j >= 0 && i < im.l && j < im.h) im.en(i, j) = poser(im.en(i, j), pre(c, k));
         }
+}
+static void dessinerIcone(Image& im, Icone& k, float x, float y, float cote) {
+    int c = (int)(cote + .5f);
+    if (k.im.l != c) k.im = reduire(imageDepuisIcone(k.ic, 32), c);
+    collerLisse(im, k.im, std::floor(x + .5f), std::floor(y + .5f), (float)c);
 }
 static void composerDock(Dock& d, Image& im) {
     im.taille(d.r.right - d.r.left, d.r.bottom - d.r.top);
@@ -441,6 +453,12 @@ static void composerDock(Dock& d, Image& im) {
                 c.segment(cx, mil - 2 * e, cx + 4.5f * e, mil + 2.5f * e, 1.7f * e, tx);
                 break;
             }
+            case ICONE: {
+                fondSurvol(0);
+                if (q.app >= (int)icones.size()) break;
+                dessinerIcone(im, icones[q.app], q.x + q.l / 2 - 9 * e, mil - 9 * e, 18 * e);
+                break;
+            }
             case SYSTEME: {
                 fondSurvol(0);
                 float x = q.x + 8 * e;
@@ -500,7 +518,7 @@ static void composerDock(Dock& d, Image& im) {
                 if (ic) collerLisse(im, *ic, q.x, mil - c / 2, c);
                 else pave(im, q.x, mil - c / 2, c, c, c / 2, RGB(70, 220, 130), 1);
                 LONG x = (LONG)(q.x + c + 9 * e);
-                ecrireImage(im, L"Discord", {x, (LONG)(mil - 17 * e), r.right, (LONG)(mil + e)}, d.gras, BLANC);
+                ecrireImage(im, tr(L"Discord"), {x, (LONG)(mil - 17 * e), r.right, (LONG)(mil + e)}, d.gras, BLANC);
                 ecrireImage(im, dureeAppel(), {x, (LONG)mil, r.right, (LONG)(mil + 16 * e)}, d.petit, RGB(200, 235, 215));
                 break;
             }
@@ -509,8 +527,8 @@ static void composerDock(Dock& d, Image& im) {
     // Nom au survol
     if (d.survol >= 0 && d.survol < (int)d.el.size() && actifB(L"dock.libelles") && !voletOuvert() && !fenetreApercus()) {
         El& q = d.el[d.survol];
-        std::wstring t = q.g == APP ? (apps[q.app].fen.size() > 1 ? apps[q.app].nom + L" (" + std::to_wstring(apps[q.app].fen.size()) + L")" : apps[q.app].nom) : q.g == DEMARRER ? L"Applications" : q.g == CORBEILLE ? L"Corbeille" :
-            q.g == WINDOWS ? L"Barre de Windows, 10 s" : q.g == BUREAU ? L"Afficher le bureau" : q.g == SYSTEME ? (g_volume < 0 ? L"Centre de contrôle" : L"Volume " + std::to_wstring((int)(g_volume * 100 + .5f)) + L" %") : L"";
+        std::wstring t = q.g == APP ? (apps[q.app].fen.size() > 1 ? apps[q.app].nom + L" (" + std::to_wstring(apps[q.app].fen.size()) + L")" : apps[q.app].nom) : q.g == DEMARRER ? tr(L"Applications") : q.g == CORBEILLE ? tr(L"Corbeille") :
+            q.g == ICONE ? (q.app < (int)icones.size() ? icones[q.app].nom : L"") : q.g == WINDOWS ? (iconesEnVolet() ? tr(L"Icônes cachées") : tr(L"Barre de Windows, 10 s")) : q.g == BUREAU ? tr(L"Afficher le bureau") : q.g == SYSTEME ? (g_volume < 0 ? tr(L"Centre de contrôle") : tr(L"Volume ") + std::to_wstring((int)(g_volume * 100 + .5f)) + L" %") : L"";
         if (!t.empty()) {
             float l = std::min(280 * e, largeurTexte(t, d.petit) + 20 * e), h = 25 * e, x = std::clamp(q.x + q.l / 2 - l / 2, 2.f, im.l - l - 2), y = std::min((float)y0, mil + d.ic / 2 - q.l) - h - 8 * e;
             pave(im, x, y, l, h, 9 * e, pal.clair ? RGB(250, 251, 253) : RGB(26, 28, 36), .94f, .22f, e);
@@ -647,11 +665,11 @@ static void menuDock(Dock& d, int i) {
             l(100 + (UINT)k, s, f[k] == g_avant ? MF_CHECKED : 0);
         }
         if (!f.empty()) trait();
-        l(1, a.nom.empty() ? L"Ouvrir" : a.fen.empty() ? L"Ouvrir" : L"Nouvelle fenêtre");
-        l(2, a.epingle ? L"Détacher de la barre" : L"Épingler à la barre");
-        if (a.epingle) { l(3, L"Déplacer à gauche"); l(4, L"Déplacer à droite"); }
-        if (!a.exe.empty()) l(5, L"Ouvrir l'emplacement du fichier");
-        if (!f.empty()) { trait(); l(6, f.size() > 1 ? L"Fermer toutes les fenêtres" : L"Fermer"); }
+        l(1, a.nom.empty() ? tr(L"Ouvrir") : a.fen.empty() ? tr(L"Ouvrir") : tr(L"Nouvelle fenêtre"));
+        l(2, a.epingle ? tr(L"Détacher de la barre") : tr(L"Épingler à la barre"));
+        if (a.epingle) { l(3, tr(L"Déplacer à gauche")); l(4, tr(L"Déplacer à droite")); }
+        if (!a.exe.empty()) l(5, tr(L"Ouvrir l'emplacement du fichier"));
+        if (!f.empty()) { trait(); l(6, f.size() > 1 ? tr(L"Fermer toutes les fenêtres") : tr(L"Fermer")); }
         int c = menuVerre(m, p, d.w);
         size_t n = 0;
         while (n < apps.size() && apps[n].cible != cle) n++;  // la liste a pu bouger pendant que le menu était ouvert
@@ -674,15 +692,15 @@ static void menuDock(Dock& d, int i) {
         if (c >= 2 && c <= 4) { sauverEpingles(); toutPlacer(); }
         return;
     }
-    if (q && q->g == CORBEILLE) l(20, L"Vider la corbeille...");
-    if (q && q->g == DEMARRER) { l(21, L"Menu Démarrer de Windows"); l(22, L"Menu avancé de Windows"); trait(); }
-    l(10, L"Personnaliser la barre...");
-    l(11, L"Gestionnaire des tâches");
-    l(12, L"Afficher le bureau");
+    if (q && q->g == CORBEILLE) l(20, tr(L"Vider la corbeille..."));
+    if (q && q->g == DEMARRER) { l(21, tr(L"Menu Démarrer de Windows")); l(22, tr(L"Menu avancé de Windows")); trait(); }
+    l(10, tr(L"Personnaliser la barre..."));
+    l(11, tr(L"Gestionnaire des tâches"));
+    l(12, tr(L"Afficher le bureau"));
     trait();
-    l(13, L"Masquage automatique", actifB(L"dock.autoMasque") ? MF_CHECKED : 0);
-    l(14, L"Barre de Windows pendant 10 s");
-    l(15, L"Éteindre la barre WinShift");
+    l(13, tr(L"Masquage automatique"), actifB(L"dock.autoMasque") ? MF_CHECKED : 0);
+    l(14, tr(L"Barre de Windows pendant 10 s"));
+    l(15, tr(L"Éteindre la barre WinShift"));
     int c = menuVerre(m, p, d.w);
     if (c == 20) SHEmptyRecycleBinW(d.w, nullptr, 0);
     if (c == 21) toucheWindows(0);
@@ -697,7 +715,7 @@ static void menuDock(Dock& d, int i) {
 static void clic(Dock& d, int i) {
     if (i < 0 || i >= (int)d.el.size()) return;
     El q = d.el[i];
-    if (q.g != DEMARRER && q.g != SYSTEME) fermerVolet();
+    if (q.g != DEMARRER && q.g != SYSTEME && q.g != WINDOWS) fermerVolet();
     fermerApercus();
     switch (q.g) {
         case APP: clicApp(apps[q.app]); break;
@@ -706,7 +724,9 @@ static void clic(Dock& d, int i) {
         case HORLOGE: toucheWindows('N'); break;
         case BUREAU: toucheWindows('D'); break;
         case CORBEILLE: lancer(L"explorer.exe", L"shell:RecycleBinFolder"); break;
-        case WINDOWS: g_montrerWindows = GetTickCount64() + 10000; barreWindows(true); for (Dock* k : docks) { k->voulueCachee = true; animer(*k); } break;
+        case ICONE: clicIcone(q.app, WM_LBUTTONUP); break;
+        case WINDOWS: if (iconesEnVolet()) { ouvrirVolet(3, d, q.x + q.l / 2); break; }
+            g_montrerWindows = GetTickCount64() + 10000; barreWindows(true); for (Dock* k : docks) { k->voulueCachee = true; animer(*k); } break;
         case PREC: commanderMusique(M_PRECEDENT); break;
         case LECTURE: commanderMusique(M_LECTURE); break;
         case SUIV: commanderMusique(M_SUIVANT); break;
@@ -724,6 +744,27 @@ static int sousSouris(Dock& d, int x, int y) {
     float esp = val(L"dock.espace") * d.ech / 2;
     for (size_t i = 0; i < d.el.size(); i++) if (d.el[i].g != TRAIT && x >= d.el[i].x - (d.el[i].g <= APP ? esp : 0) && x < d.el[i].x + d.el[i].l + (d.el[i].g <= APP ? esp : 0)) return (int)i;
     return -1;
+}
+static std::vector<ElementAcces> accesDock(Dock& d) {  // pour les lecteurs d'écran
+    std::vector<ElementAcces> r;
+    Dock* p = &d;
+    for (size_t i = 0; i < d.el.size(); i++) {
+        El& q = d.el[i];
+        if (q.g == TRAIT || q.g == POCHETTE) continue;
+        ElementAcces e;
+        Musique m;
+        if (q.g == MORCEAU) m = musique();
+        e.nom = q.g == APP ? apps[q.app].nom : q.g == ICONE ? (q.app < (int)icones.size() ? icones[q.app].nom : L"") : q.g == DEMARRER ? tr(L"Applications") : q.g == CORBEILLE ? tr(L"Corbeille") : q.g == BUREAU ? tr(L"Afficher le bureau") :
+            q.g == WINDOWS ? tr(L"Icônes cachées") : q.g == SYSTEME ? tr(L"Centre de contrôle") : q.g == HORLOGE ? heure() + L" " + date() : q.g == MORCEAU ? m.titre + L", " + m.artiste : q.g == PREC ? tr(L"Morceau précédent") : q.g == LECTURE ? tr(L"Lecture ou pause") :
+            q.g == SUIV ? tr(L"Morceau suivant") : std::wstring(tr(L"Appel Discord")) + L" " + dureeAppel();
+        if (q.g == APP && !apps[q.app].fen.empty()) e.valeur = std::to_wstring(apps[q.app].fen.size());
+        if (q.g == APP && std::find(apps[q.app].fen.begin(), apps[q.app].fen.end(), g_avant) != apps[q.app].fen.end()) e.etat = STATE_SYSTEM_PRESSED;
+        int y = d.r.bottom - d.bas - d.H;
+        e.ecran = {d.r.left + (LONG)q.x, y, d.r.left + (LONG)(q.x + q.l), y + d.H};
+        e.agir = [p, i] { clic(*p, (int)i); };
+        r.push_back(e);
+    }
+    return r;
 }
 static LRESULT CALLBACK procDock(HWND h, UINT m, WPARAM w, LPARAM l) {
     Dock* p = (Dock*)GetWindowLongPtrW(h, GWLP_USERDATA);
@@ -748,7 +789,7 @@ static LRESULT CALLBACK procDock(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
             }
             bool zoom = zoomR() > 0;
-            if (i != d.survol) { d.survol = i; d.survolDepuis = GetTickCount64(); if (fenetreApercus()) { if (i >= 0 && d.el[i].g == APP && !apps[d.el[i].app].fen.empty()) ouvrirApercus(d, d.el[i]); else fermerApercus(); } }
+            if (i != d.survol) { d.survol = i; if (i >= 0 && d.el[i].g == ICONE) clicIcone(d.el[i].app, WM_MOUSEMOVE); d.survolDepuis = GetTickCount64(); if (fenetreApercus()) { if (i >= 0 && d.el[i].g == APP && !apps[d.el[i].app].fen.empty()) ouvrirApercus(d, d.el[i]); else fermerApercus(); } }
             else if (!zoom || x == d.sourisX) return 0;
             d.sourisX = x;
             animer(d);
@@ -770,8 +811,10 @@ static LRESULT CALLBACK procDock(HWND h, UINT m, WPARAM w, LPARAM l) {
             afficher(d);
             return 0;
         }
-        case WM_MBUTTONUP: { int i = sousSouris(d, GET_X_LPARAM(l), GET_Y_LPARAM(l)); if (i >= 0 && d.el[i].g == APP) lancerApp(apps[d.el[i].app]); if (i >= 0 && d.el[i].g == SYSTEME) { basculerMuet(); g_volume = lireVolume(&g_muet); afficher(d); } return 0; }
-        case WM_RBUTTONUP: menuDock(d, sousSouris(d, GET_X_LPARAM(l), GET_Y_LPARAM(l))); return 0;
+        case WM_MBUTTONUP: { int i = sousSouris(d, GET_X_LPARAM(l), GET_Y_LPARAM(l)); if (i >= 0 && d.el[i].g == ICONE) clicIcone(d.el[i].app, WM_MBUTTONUP); if (i >= 0 && d.el[i].g == APP) lancerApp(apps[d.el[i].app]); if (i >= 0 && d.el[i].g == SYSTEME) { basculerMuet(); g_volume = lireVolume(&g_muet); afficher(d); } return 0; }
+        case WM_RBUTTONUP: { int i = sousSouris(d, GET_X_LPARAM(l), GET_Y_LPARAM(l)); if (i >= 0 && d.el[i].g == ICONE) { fermerVolet(); clicIcone(d.el[i].app, WM_RBUTTONUP); } else menuDock(d, i); return 0; }
+        case WM_LBUTTONDBLCLK: { int i = sousSouris(d, GET_X_LPARAM(l), GET_Y_LPARAM(l)); if (i >= 0 && d.el[i].g == ICONE) { clicIcone(d.el[i].app, WM_LBUTTONDBLCLK); return 0; } d.appui = i; return 0; }
+        case WM_GETOBJECT: { LRESULT r; if (repondreAcces(h, w, l, tr(L"Barre des tâches"), [&d] { return accesDock(d); }, r)) return r; break; }
         case WM_MOUSEWHEEL: {
             POINT q{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             ScreenToClient(h, &q);
@@ -832,12 +875,16 @@ static LRESULT CALLBACK procBord(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 // ------------------------------------------- Volets : lanceur et centre de contrôle
-struct ZoneV { RECT r; std::function<void()> clic; std::function<void(float)> glisse; };
+struct ZoneV { RECT r; std::function<void()> clic; std::function<void(float)> glisse; std::wstring nom; float v; };
+static std::wstring g_nomV;  // nom et valeur de la prochaine zone, pour les lecteurs d'écran
+static float g_valV = -1;
+static void nommer(const std::wstring& n, float v = -1) { g_nomV = n; g_valV = v; }
 struct Tuile { std::wstring nom, cible; Image ic; bool vue = false; };
 static struct {
     HWND w = nullptr;
-    int quoi = 0, l = 0, h = 0, m = 0, defil = 0, choix = 0, total = 0;
-    float ech = 1;
+    int quoi = 0, l = 0, h = 0, m = 0, defil = 0, choix = 0, total = 0, foc = -1;
+    float ech = 1, x = 0;
+    bool lumiere = false;
     Image plaque;
     std::vector<ZoneV> z;
     std::function<void(float)> glisse;
@@ -894,22 +941,23 @@ static void filtrer() {
     V.defil = 0;
 }
 static bool surV(const RECT& r) { return PtInRect(&r, V.cur); }
-static void zoneV(RECT r, std::function<void()> f, std::function<void(float)> g = nullptr) { V.z.push_back({r, f, g}); }
+static void zoneV(RECT r, std::function<void()> f, std::function<void(float)> g = nullptr) { V.z.push_back({r, f, g, g_nomV, g_valV}); nommer(L""); }
 static void lancerChoix() { if (V.choix < (int)V.vues.size()) { std::wstring c = V.applis[V.vues[V.choix]].cible; fermerVolet(); lancer(c); } }
 static bool confirmer(const wchar_t* t) { return MessageBoxW(nullptr, t, L"WinShift", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND) == IDOK; }
 static void alimentation(Image& im, float x, float y, float larg, COLORREF tx) {
     float e = V.ech, l = (larg - 3 * 8 * e) / 4;
-    static const wchar_t *N[] = {L"Verrouiller", L"Veille", L"Redémarrer", L"Éteindre"};
+    const wchar_t *N[] = {tr(L"Verrouiller"), tr(L"Veille"), tr(L"Redémarrer"), tr(L"Éteindre")};
     for (int i = 0; i < 4; i++) {
         RECT r{(LONG)(x + i * (l + 8 * e)), (LONG)y, (LONG)(x + i * (l + 8 * e) + l), (LONG)(y + 34 * e)};
         pave(im, (float)r.left, (float)r.top, l, 34 * e, 11 * e, pal.trait, surV(r) ? .2f : .10f, .10f, e);
         ecrireImage(im, N[i], r, V.petit, tx, DT_CENTER);
+        nommer(N[i]);
         zoneV(r, [i] {
             fermerVolet();
             if (i == 0) LockWorkStation();
             if (i == 1) SetSuspendState(FALSE, FALSE, FALSE);
-            if (i == 2 && confirmer(L"Redémarrer le PC maintenant ?\nEnregistre ton travail avant.")) lancer(L"shutdown.exe", L"/r /t 0");
-            if (i == 3 && confirmer(L"Éteindre le PC maintenant ?\nEnregistre ton travail avant.")) lancer(L"shutdown.exe", L"/s /t 0");
+            if (i == 2 && confirmer(tr(L"Redémarrer le PC maintenant ?\nEnregistrez votre travail avant."))) lancer(L"shutdown.exe", L"/r /t 0");
+            if (i == 3 && confirmer(tr(L"Éteindre le PC maintenant ?\nEnregistrez votre travail avant."))) lancer(L"shutdown.exe", L"/s /t 0");
         });
     }
 }
@@ -922,7 +970,7 @@ static void peindreLanceur(Image& im) {
     float e = V.ech, x = V.m + 20 * e, y = V.m + 18 * e, l = V.l - 40 * e;
     COLORREF tx = pal.texte;
     pave(im, x, y, l, 40 * e, 13 * e, pal.trait, .12f, .14f, e);
-    ecrireImage(im, V.recherche.empty() ? L"Rechercher une appli" : V.recherche, {(LONG)(x + 16 * e), (LONG)y, (LONG)(x + l - 16 * e), (LONG)(y + 40 * e)}, V.normal, V.recherche.empty() ? pal.grise : tx);
+    ecrireImage(im, V.recherche.empty() ? tr(L"Rechercher une appli") : V.recherche, {(LONG)(x + 16 * e), (LONG)y, (LONG)(x + l - 16 * e), (LONG)(y + 40 * e)}, V.normal, V.recherche.empty() ? pal.grise : tx);
     if (!V.recherche.empty()) pave(im, x + 18 * e + std::min((float)largeurTexte(V.recherche, V.normal), l - 40 * e), y + 11 * e, 1.6f * e, 18 * e, e, reg.survol, 1);
     y += 54 * e;
     int col = 6, larg = (int)(l / col), haut = (int)(92 * e), vis = (int)(V.m + V.h - 66 * e - y);
@@ -942,10 +990,11 @@ static void peindreLanceur(Image& im) {
         else pave(im, cx + (larg - c) / 2.f, cy + 12 * e, (float)c, (float)c, 11 * e, pal.trait, .16f);
         ecrireImage(im, t.nom, {(LONG)(cx + 7 * e), (LONG)(cy + 59 * e), (LONG)(cx + larg - 7 * e), (LONG)(cy + 82 * e)}, V.petit, tx, DT_CENTER);
         std::wstring cb = t.cible;
+        nommer(t.nom);
         zoneV(r, [cb] { fermerVolet(); lancer(cb); });
     }
     if (charge) SetTimer(V.w, 1, 10, nullptr); else KillTimer(V.w, 1);  // les icônes arrivent par petits groupes
-    if (V.vues.empty()) ecrireImage(im, L"Aucune appli ne correspond.", {(LONG)x, (LONG)y, (LONG)(x + l), (LONG)(y + 40 * e)}, V.normal, pal.grise, DT_CENTER);
+    if (V.vues.empty()) ecrireImage(im, tr(L"Aucune appli ne correspond."), {(LONG)x, (LONG)y, (LONG)(x + l), (LONG)(y + 40 * e)}, V.normal, pal.grise, DT_CENTER);
     if (V.total > vis) pave(im, V.m + V.l - 11 * e, y + (vis - vis * vis / (float)V.total) * V.defil / std::max(1, V.total - vis), 4 * e, vis * vis / (float)V.total, 2 * e, pal.trait, .35f);
     alimentation(im, x, V.m + V.h - 52 * e, l, tx);
 }
@@ -964,19 +1013,20 @@ static void peindreCentre(Image& im) {
         RECT r{(LONG)X, (LONG)y, (LONG)(X + w), (LONG)(y + h)};
         pave(im, X, y, w, h, 15 * e, on ? reg.survol : pal.trait, on ? .92f : surV(r) ? .2f : .11f, .13f, e);
         ecrireImage(im, t, {(LONG)(X + 12 * e), (LONG)(y + (s.empty() ? 0 : 9 * e)), (LONG)(X + w - 8 * e), (LONG)(y + (s.empty() ? h : 29 * e))}, V.gras, on ? BLANC : tx, s.empty() ? DT_CENTER : DT_LEFT);
+        nommer(s.empty() ? std::wstring(t) + (on ? std::wstring(L", ") + tr(L"allumé") : L"") : std::wstring(t) + L", " + s);
         if (!s.empty()) ecrireImage(im, s, {(LONG)(X + 12 * e), (LONG)(y + 28 * e), (LONG)(X + w - 8 * e), (LONG)(y + 46 * e)}, V.petit, on ? BLANC : pal.grise);
         zoneV(r, f);
     };
     auto page = [](const wchar_t* u) { return [u] { fermerVolet(); lancer(u); }; };
     DWORD fl = 0;
     bool net = InternetGetConnectedState(&fl, 0);
-    tuile(0, 2, 54 * e, L"Réseau", net ? L"Connecté" : L"Hors ligne", net, page(L"ms-settings:network-status"));
-    tuile(1, 2, 54 * e, L"Bluetooth", L"Réglages", false, page(L"ms-settings:bluetooth"));
+    tuile(0, 2, 54 * e, tr(L"Réseau"), net ? tr(L"Connecté") : tr(L"Hors ligne"), net, page(L"ms-settings:network-status"));
+    tuile(1, 2, 54 * e, tr(L"Bluetooth"), tr(L"Réglages"), false, page(L"ms-settings:bluetooth"));
     y += 54 * e + g;
     bool so = modeSombre();
-    tuile(0, 3, 40 * e, L"Sombre", L"", so, [] { basculerSombre(); });
-    tuile(1, 3, 40 * e, L"Capture", L"", false, page(L"ms-screenclip:"));
-    tuile(2, 3, 40 * e, L"Réglages", L"", false, page(L"ms-settings:"));
+    tuile(0, 3, 40 * e, tr(L"Sombre"), L"", so, [] { basculerSombre(); });
+    tuile(1, 3, 40 * e, tr(L"Capture"), L"", false, page(L"ms-screenclip:"));
+    tuile(2, 3, 40 * e, tr(L"Réglages"), L"", false, page(L"ms-settings:"));
     y += 40 * e + g;
     Musique mu = musique();
     if (mu.la) {
@@ -989,35 +1039,95 @@ static void peindreCentre(Image& im) {
             float cx = x + l - (78 - i * 29) * e, cy = y + 33 * e;
             if (i == 1 && mu.joue) { pave(im, cx - 5 * e, cy - 6 * e, 3.4f * e, 12 * e, e, tx, 1); pave(im, cx + 1.6f * e, cy - 6 * e, 3.4f * e, 12 * e, e, tx, 1); }
             else triangle(im, cx, cy, (i == 1 ? 9 : 7) * e, i ? 1 : -1, tx);
+            nommer(i == 0 ? tr(L"Morceau précédent") : i == 1 ? tr(L"Lecture ou pause") : tr(L"Morceau suivant"));
             zoneV({(LONG)(cx - 14 * e), (LONG)(cy - 16 * e), (LONG)(cx + 14 * e), (LONG)(cy + 16 * e)}, [i] { commanderMusique(i == 0 ? M_PRECEDENT : i == 1 ? M_LECTURE : M_SUIVANT); });
         }
         y += 66 * e + g;
     }
     pave(im, x, y, l, 62 * e, 15 * e, pal.trait, .11f, .13f, e);
-    ecrireImage(im, g_volume < 0 ? L"Aucune sortie audio" : g_muet ? L"Son coupé" : L"Volume", {(LONG)(x + 14 * e), (LONG)(y + 8 * e), (LONG)(x + l - 60 * e), (LONG)(y + 28 * e)}, V.gras, tx);
+    ecrireImage(im, g_volume < 0 ? tr(L"Aucune sortie audio") : g_muet ? tr(L"Son coupé") : tr(L"Volume"), {(LONG)(x + 14 * e), (LONG)(y + 8 * e), (LONG)(x + l - 60 * e), (LONG)(y + 28 * e)}, V.gras, tx);
     if (g_volume >= 0) {
         ecrireImage(im, std::to_wstring((int)(g_volume * 100 + .5f)) + L" %", {(LONG)(x + l - 80 * e), (LONG)(y + 8 * e), (LONG)(x + l - 14 * e), (LONG)(y + 28 * e)}, V.petit, pal.grise, DT_RIGHT);
+        nommer(tr(L"Couper ou remettre le son"));
         zoneV({(LONG)x, (LONG)y, (LONG)(x + l), (LONG)(y + 30 * e)}, [] { basculerMuet(); g_volume = lireVolume(&g_muet); });
+        nommer(tr(L"Volume"), g_volume);
         curseur(im, x + 14 * e, y + 36 * e, l - 28 * e, 14 * e, g_muet ? 0 : g_volume, reg.survol, [](float v) { reglerVolume(v); g_volume = lireVolume(&g_muet); });
     }
     y += 62 * e + g;
+    if (V.lumiere) {
+        int v = std::max(0, g_lumiere.load());
+        pave(im, x, y, l, 62 * e, 15 * e, pal.trait, .11f, .13f, e);
+        ecrireImage(im, tr(L"Luminosité"), {(LONG)(x + 14 * e), (LONG)(y + 8 * e), (LONG)(x + l - 60 * e), (LONG)(y + 28 * e)}, V.gras, tx);
+        ecrireImage(im, std::to_wstring(v) + L" %", {(LONG)(x + l - 80 * e), (LONG)(y + 8 * e), (LONG)(x + l - 14 * e), (LONG)(y + 28 * e)}, V.petit, pal.grise, DT_RIGHT);
+        nommer(tr(L"Luminosité"), v / 100.f);
+        curseur(im, x + 14 * e, y + 36 * e, l - 28 * e, 14 * e, v / 100.f, RGB(255, 190, 80), reglerLumiere);
+        y += 62 * e + g;
+    }
     if (!V.sons.empty()) {
         float h = (V.sons.size() * 27 + 16) * e;
         pave(im, x, y, l, h, 15 * e, pal.trait, .11f, .13f, e);
         for (size_t i = 0; i < V.sons.size(); i++) {
             float cy = y + (10 + i * 27) * e;
             ecrireImage(im, V.sons[i].nom, {(LONG)(x + 14 * e), (LONG)cy, (LONG)(x + 126 * e), (LONG)(cy + 22 * e)}, V.petit, tx);
+            nommer(V.sons[i].nom, V.sons[i].volume);
             curseur(im, x + 132 * e, cy + 6 * e, l - 146 * e, 10 * e, V.sons[i].muet ? 0 : V.sons[i].volume, pal.clair ? RGB(90, 98, 112) : RGB(235, 238, 243), [i](float v) { if (i < V.sons.size()) { V.sons[i].volume = v; V.sons[i].muet = false; V.sons[i].ctl->SetMasterVolume(v, nullptr); V.sons[i].ctl->SetMute(FALSE, nullptr); } });
         }
         y += h + g;
     }
     alimentation(im, x, y, l, tx);
 }
+static void peindreIcones(Image& im) {
+    float e = V.ech, x = V.m + 12 * e, y = V.m + 12 * e, c = 44 * e;
+    auto v = iconesVisibles();
+    std::wstring nom;
+    for (size_t k = 0; k < v.size(); k++) {
+        float cx = x + (k % 6) * c, cy = y + (k / 6) * c;
+        RECT r{(LONG)cx, (LONG)cy, (LONG)(cx + c), (LONG)(cy + c)};
+        if (surV(r)) { pave(im, cx + 2 * e, cy + 2 * e, c - 4 * e, c - 4 * e, 11 * e, pal.trait, .16f, .12f, e); nom = icones[v[k]].nom; }
+        dessinerIcone(im, icones[v[k]], cx + c / 2 - 11 * e, cy + c / 2 - 11 * e, 22 * e);
+        int i = v[k];
+        nommer(icones[i].nom);
+        zoneV(r, [i] { clicIcone(i, WM_LBUTTONUP); fermerVolet(); });
+    }
+    if (v.empty()) nom = tr(L"Aucune icône pour l'instant.");
+    ecrireImage(im, nom, {(LONG)(x + 6 * e), (LONG)(V.m + V.h - 34 * e), (LONG)(V.m + V.l - 14 * e), (LONG)(V.m + V.h - 10 * e)}, V.petit, pal.grise);
+}
+static void rouvrirCentre() {  // la luminosité vient d'être trouvée : on lui fait de la place
+    if (!V.w || V.quoi != 2 || g_lumiere < 0) return;
+    if (V.lumiere) { afficherVolet(); return; }
+    Dock* d = V.d;
+    float x = V.x;
+    fermerVolet();
+    V.ferme = 0;
+    ouvrirVolet(2, *d, x);
+}
+static std::vector<ElementAcces> accesVolet() {
+    std::vector<ElementAcces> r;
+    RECT f;
+    GetWindowRect(V.w, &f);
+    for (size_t i = 0; i < V.z.size(); i++) {
+        ZoneV& z = V.z[i];
+        ElementAcces e;
+        e.nom = z.nom;
+        e.ecran = z.r;
+        OffsetRect(&e.ecran, f.left, f.top);
+        if (z.v >= 0) { e.role = ROLE_SYSTEM_SLIDER; e.valeur = std::to_wstring((int)(z.v * 100 + .5f)) + L" %"; }
+        if ((int)i == V.foc) e.etat = STATE_SYSTEM_FOCUSED;
+        e.agir = z.clic;
+        r.push_back(e);
+    }
+    return r;
+}
 static void afficherVolet() {
     if (!V.w) return;
     V.z.clear();
     Image im = V.plaque;
-    if (V.quoi == 1) peindreLanceur(im); else peindreCentre(im);
+    if (V.quoi == 1) peindreLanceur(im); else if (V.quoi == 3) peindreIcones(im); else peindreCentre(im);
+    if (V.foc >= (int)V.z.size()) V.foc = -1;
+    if (V.foc >= 0) {  // repère de la navigation au clavier
+        RECT q = V.z[V.foc].r;
+        for (int i = 0; i < 2; i++) pave(im, q.left - (1.f + i) * V.ech, q.top - (1.f + i) * V.ech, q.right - q.left + (2 + 2 * i) * V.ech, q.bottom - q.top + (2 + 2 * i) * V.ech, 12 * V.ech, BLANC, 0, .95f, V.ech);
+    }
     Dib b(im.l, im.h);
     if (!b) return;
     std::copy(im.p.begin(), im.p.end(), b.bits);
@@ -1038,11 +1148,14 @@ static void fermerVolet() {
     V.plaque = Image();  // icônes et images rendues à Windows
     V.applis = {}; V.vues = {}; V.sons = {}; V.z = {}; V.glisse = nullptr;
     V.recherche.clear();
+    if (V.quoi == 2) suivreLumiere(false, nullptr, nullptr);
     if (V.d && actifB(L"dock.autoMasque") && V.d->survol < 0) { V.d->voulueCachee = true; V.d->survolDepuis = 0; animer(*V.d); }
 }
 static LRESULT CALLBACK procVolet(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (h != V.w) return DefWindowProcW(h, m, w, l);
     switch (m) {
+        case WM_GETOBJECT: { LRESULT r; if (repondreAcces(h, w, l, V.quoi == 1 ? tr(L"Applications") : V.quoi == 3 ? tr(L"Icônes cachées") : tr(L"Centre de contrôle"), accesVolet, r)) return r; break; }
+        case WM_RBUTTONUP: if (V.quoi == 3) { V.cur = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; auto v = iconesVisibles(); for (size_t k = 0; k < V.z.size() && k < v.size(); k++) if (surV(V.z[k].r)) { clicIcone(v[k], WM_RBUTTONUP); fermerVolet(); break; } } return 0;
         case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) PostMessageW(h, WM_APP, 0, 0); return 0;
         case WM_APP: fermerVolet(); return 0;
         case WM_TIMER: afficherVolet(); return 0;
@@ -1070,11 +1183,24 @@ static LRESULT CALLBACK procVolet(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (w == 8) { if (!V.recherche.empty()) V.recherche.pop_back(); }
             else if (w >= 32 && V.recherche.size() < 40) V.recherche += (wchar_t)w;
             else return 0;
+            V.foc = -1;
             filtrer();
             afficherVolet();
             return 0;
         case WM_KEYDOWN: {
             if (w == VK_ESCAPE) { fermerVolet(); return 0; }
+            if (w == VK_TAB && !V.z.empty()) {
+                int n = (int)V.z.size(), p = GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
+                V.foc = V.foc < 0 ? (p > 0 ? 0 : n - 1) : (V.foc + p + n) % n;
+                afficherVolet();
+                NotifyWinEvent(EVENT_OBJECT_FOCUS, h, OBJID_CLIENT, V.foc + 1);
+                return 0;
+            }
+            if (V.foc >= 0 && V.foc < (int)V.z.size()) {
+                ZoneV z = V.z[V.foc];
+                if ((w == VK_RETURN || (w == VK_SPACE && V.quoi != 1)) && z.clic) { z.clic(); afficherVolet(); return 0; }
+                if (z.glisse && (w == VK_LEFT || w == VK_RIGHT)) { z.glisse(std::clamp(z.v + (w == VK_RIGHT ? .05f : -.05f), 0.f, 1.f)); afficherVolet(); toutAfficher(); return 0; }
+            }
             if (V.quoi != 1) return 0;
             int n = (int)V.vues.size(), d = w == VK_RIGHT ? 1 : w == VK_LEFT ? -1 : w == VK_DOWN ? 6 : w == VK_UP ? -6 : 0;
             if (w == VK_RETURN) { lancerChoix(); return 0; }
@@ -1091,16 +1217,21 @@ static void ouvrirVolet(int quoi, Dock& d, float x) {
     if (meme) { V.ferme = 0; return; }
     V.quoi = quoi;
     V.d = &d;
+    V.x = x;
+    V.foc = -1;
+    V.lumiere = quoi == 2 && g_lumiere >= 0;
+    if (quoi == 2) suivreLumiere(true, d.ecran, g_principale);
     float e = V.ech = d.ech;
     auto c = [&](float t, int p) { return CreateFontW(-(int)(t * e + .5f), 0, 0, 0, p, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI"); };
     V.gras = c(13, 600); V.normal = c(14.5f, 400); V.petit = c(12, 400);
     V.m = (int)(26 * e);
     g_volume = lireVolume(&g_muet);
     if (quoi == 1) { V.l = (int)(640 * e); V.h = (int)(520 * e); chargerApplis(); filtrer(); }
+    else if (quoi == 3) { V.l = (int)(288 * e); V.h = (int)(((iconesVisibles().size() + 5) / 6 * 44 + 52) * e); }
     else {
         V.sons = sonsParAppli();
         V.l = (int)(350 * e);
-        V.h = (int)((36 + 54 + 10 + 40 + 10 + 62 + 10 + 34 + (musique().la ? 76 : 0) + (V.sons.empty() ? 0 : V.sons.size() * 27 + 26)) * e);
+        V.h = (int)((36 + 54 + 10 + 40 + 10 + 62 + 10 + 34 + (V.lumiere ? 72 : 0) + (musique().la ? 76 : 0) + (V.sons.empty() ? 0 : V.sons.size() * 27 + 26)) * e);
     }
     V.h = std::min(V.h, (int)(d.r.bottom - d.bas - d.H - d.mon.top - 24 * e));
     int X = std::clamp((int)(d.r.left + x) - V.l / 2, (int)(d.mon.left + 10 * e), (int)(d.mon.right - V.l - 10 * e)), Y = d.r.bottom - d.bas - d.H - (int)(12 * e) - V.h;
@@ -1251,21 +1382,28 @@ static void recreer() {
     else creer(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
     toutPlacer();
 }
-static void lancerGardien() {
-    // Petit processus de secours : si WinShift s'arrête brutalement, il rend la barre de Windows
+static void lancerSecours() {
+    // Tout petit programme à part : si WinShift s'arrête brutalement, il rend la barre de Windows
+    static bool fait;
+    if (fait) return;
     wchar_t e[1024];
     GetModuleFileNameW(nullptr, e, 1024);
-    std::wstring c = L"\"" + std::wstring(e) + L"\" --gardien " + std::to_wstring(GetCurrentProcessId());
+    std::wstring d = e, p = d.substr(0, d.rfind(L'\\')) + L"\\WinShiftSecours.exe";
+    std::wstring c = L"\"" + p + L"\" " + std::to_wstring(GetCurrentProcessId());
     STARTUPINFOW s{};
     s.cb = sizeof s;
-    PROCESS_INFORMATION p{};
-    if (CreateProcessW(nullptr, &c[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &p)) { CloseHandle(p.hThread); CloseHandle(p.hProcess); }
+    PROCESS_INFORMATION i{};
+    if (!CreateProcessW(p.c_str(), &c[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &s, &i)) return;
+    fait = true;
+    CloseHandle(i.hThread);
+    CloseHandle(i.hProcess);
 }
 static void arreter() {
     if (!g_enMarche) return;
     g_enMarche = false;
     suivreMusique(false, nullptr);
     detruire();
+    ecouterIcones(false);
     barreWindows(true);
     apps = {};
     identites = {};
@@ -1274,14 +1412,14 @@ static void arreter() {
 }
 static void demarrer(HWND avertir) {
     static bool classes;
-    static bool gardien;
+    static bool secours;
     if (!classes) {
         classes = true;
         struct { const wchar_t* n; WNDPROC p; } C[] = {{kDock, procDock}, {kBord, procBord}, {kVolet, procVolet}, {kApercu, procApercu}};
-        for (auto& k : C) { WNDCLASSW c{}; c.lpfnWndProc = k.p; c.hInstance = inst; c.lpszClassName = k.n; c.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&c); }
+        for (auto& k : C) { WNDCLASSW c{}; c.lpfnWndProc = k.p; c.hInstance = inst; c.lpszClassName = k.n; c.style = k.p == procDock ? CS_DBLCLKS : 0; c.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&c); }
         enregistrerClasse();
     }
-    if (!gardien && actifB(L"dock.masquerWindows")) { gardien = true; lancerGardien(); }
+    if (!secours && actifB(L"dock.masquerWindows")) { secours = true; lancerSecours(); }
     g_enMarche = true;
     g_principale = avertir;
     RegisterShellHookWindow(avertir);
@@ -1291,6 +1429,7 @@ static void demarrer(HWND avertir) {
     g_volume = lireVolume(&g_muet);
     if (actifB(L"dock.masquerWindows")) barreWindows(false);
     suivreMusique(actifB(L"dock.musique"), avertir);
+    ecouterIcones(actifB(L"dock.icones"));
     recreer();
 }
 static void maj(bool force = false) {  // après un changement de fenêtres
@@ -1315,14 +1454,22 @@ static void seconde() {
     t++;
     bool dessin = false;
     if (g_montrerWindows && GetTickCount64() > g_montrerWindows) { g_montrerWindows = 0; for (Dock* d : docks) { d->voulueCachee = actifB(L"dock.autoMasque"); animer(*d); } }
+    garderIconesDevant();
+    if (t % 5 == 0 && nettoyerIcones()) toutPlacer();
     if (!g_montrerWindows && actifB(L"dock.masquerWindows") && barreWindowsVisible()) barreWindows(false);  // Windows la fait parfois réapparaître
     std::wstring h = heure() + date();
     if (h != avantH) { avantH = h; dessin = true; }
     if (t % 3 == 0) {
         if (actifB(L"dock.discord")) {
             ULONGLONG m = GetTickCount64();
-            if (appelDiscord()) { g_appelVu = m; if (!g_appelDepuis) { g_appelDepuis = m; toutPlacer(); } }
-            else if (g_appelDepuis && m - g_appelVu > 8000) { g_appelDepuis = 0; toutPlacer(); }
+            DWORD quel = 0;
+            if (appelDiscord(&quel)) {
+                g_appelVu = m;
+                // Mémorisé avec le numéro du processus : un redémarrage de WinShift ne remet pas la durée à zéro
+                std::wstring cle = std::to_wstring(quel) + L"/", s = lireValeur(L"dock.appel");
+                if (!g_appelDepuis) { g_appelDepuis = m; if (s.rfind(cle, 0) == 0) { ULONGLONG t = _wcstoui64(s.c_str() + cle.size(), nullptr, 10); if (t && t < m) g_appelDepuis = t; } ecrireValeur(L"dock.appel", cle + std::to_wstring(g_appelDepuis)); toutPlacer(); }
+            }
+            else if (m - g_appelVu > 8000 && (g_appelDepuis || lireValeur(L"dock.appel") != L"-")) { bool la = g_appelDepuis != 0; g_appelDepuis = 0; ecrireValeur(L"dock.appel", L"-"); if (la) toutPlacer(); }
         } else if (g_appelDepuis) { g_appelDepuis = 0; toutPlacer(); }
         bool mu;
         float v = lireVolume(&mu);
@@ -1333,6 +1480,12 @@ static void seconde() {
     if (t % 30 == 0) dessin = true;  // batterie, réseau
     if (dessin) toutAfficher();
 }
+static void lanceurClavier() {  // Ctrl + Alt + Espace
+    if (docks.empty()) return;
+    Dock& d = *docks[0];
+    for (auto& q : d.el) if (q.g == DEMARRER) { ouvrirVolet(1, d, q.x + q.l / 2); return; }
+    ouvrirVolet(1, d, (d.r.right - d.r.left) / 2.f);
+}
 static void reglage(const std::wstring& n, HWND avertir) {  // un réglage « dock. » vient de changer
     bool on = allume(L"dock.actif");
     if (on != g_enMarche) { if (on) demarrer(avertir); else arreter(); return; }
@@ -1340,6 +1493,7 @@ static void reglage(const std::wstring& n, HWND avertir) {  // un réglage « do
     if (n == L"dock.masquerWindows") { arreter(); demarrer(avertir); return; }
     if (n == L"dock.ecrans") { recreer(); return; }
     suivreMusique(actifB(L"dock.musique"), avertir);
+    ecouterIcones(actifB(L"dock.icones"));
     for (Dock* d : docks) d->zone = -1;
     toutPlacer(true);
 }

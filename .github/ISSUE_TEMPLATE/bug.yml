@@ -1,0 +1,16 @@
+name: Bug
+description: Quelque chose ne marche pas / Something is broken
+labels: [bug]
+body:
+  - type: textarea
+    id: probleme
+    attributes:
+      label: Que se passe-t-il ? / What happens?
+      description: Ce que vous avez fait, ce que vous attendiez, ce qui est arrivé. Une capture aide beaucoup.
+    validations: { required: true }
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: Diagnostic
+      description: Dans WinShift, « Options > Copier un diagnostic ». Relisez-le avant de l'envoyer. / In WinShift, "Options > Copy a diagnostic". Read it before sending.
+      render: text

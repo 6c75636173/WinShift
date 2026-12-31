@@ -27,7 +27,7 @@ static const Defaut kDefauts[] = {
     {L"dock.lisere", L"60"}, {L"dock.arrondi", L"20"}, {L"dock.ombre", L"1"}, {L"dock.couleur", L"#3D86FF"}, {L"dock.direct", L"0"},
     {L"dock.demarrer", L"winshift"}, {L"dock.horloge", L"1"}, {L"dock.date", L"1"}, {L"dock.secondes", L"0"}, {L"dock.systeme", L"1"}, {L"dock.batterie", L"1"},
     {L"dock.barreWindows", L"1"}, {L"dock.bureau", L"0"}, {L"dock.corbeille", L"0"}, {L"dock.libelles", L"0"}, {L"dock.apercus", L"0"}, {L"dock.rebond", L"0"},
-    {L"dock.musique", L"0"}, {L"dock.discord", L"0"}};
+    {L"dock.musique", L"0"}, {L"dock.discord", L"0"}, {L"dock.icones", L"0"}, {L"dock.raccourci", L"0"}};
 static const wchar_t* kEffets[] = {L"dock.actif", L"menus.actif", L"menus.classique", L"fenetres.coins", L"fenetres.lisere", L"fenetres.matiere", L"fenetres.titre", L"fenetres.sombre"};
 
 #ifdef VL_APPLI
