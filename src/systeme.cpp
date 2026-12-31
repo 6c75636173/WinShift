@@ -26,27 +26,24 @@ template <class T> struct Com {  // pointeur COM minimal
 };
 #define IIDP(x) __uuidof(*(x).p), (x).v()
 
+#include "travail.cpp"
 #include "luminosite.cpp"
 
 static const PROPERTYKEY kAumid = {{0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5};
 static const PROPERTYKEY kDescription = {{0x0CEF7D53, 0xFA64, 0x11D1, {0xA2, 0x03, 0x00, 0x00, 0xF8, 0x1F, 0xED, 0xEE}}, 3};
 
 // ------------------------------------------------------------------ Images
-static uint32_t bilineaire(const Image& s, float x, float y) {
-    x = std::clamp(x - .5f, 0.f, s.l - 1.f);
-    y = std::clamp(y - .5f, 0.f, s.h - 1.f);
-    int i = (int)x, j = (int)y;
-    float fx = x - i, fy = y - j;
-    uint32_t a = s.lire(i, j), b = s.lire(i + 1, j), c = s.lire(i, j + 1), d = s.lire(i + 1, j + 1), r = 0;
-    for (int k = 0; k < 32; k += 8) {
-        auto o = [k](uint32_t v) { return (float)((v >> k) & 255); };
-        r |= (uint32_t)((o(a) * (1 - fx) + o(b) * fx) * (1 - fy) + (o(c) * (1 - fx) + o(d) * fx) * fy + .5f) << k;
+static void collerDirect(Image& d, const Image& s, int x, int y, float a = 1) {  // même taille, au pixel près
+    for (int j = std::max(0, -y); j < std::min(s.h, d.h - y); j++) {
+        const uint32_t* q = &s.p[(size_t)j * s.l];
+        uint32_t* o = &d.p[(size_t)(y + j) * d.l] + x;
+        for (int i = std::max(0, -x); i < std::min(s.l, d.l - x); i++) if (q[i]) o[i] = poser(o[i], a < 1 ? estomper(q[i], a) : q[i]);
     }
-    return r;
 }
 static void collerLisse(Image& d, const Image& s, float x, float y, float cote, float a = 1, float ray = 0) {
-    if (!s.l || cote < 1) return;
+    if (!s.l || cote < 1 || a <= 0) return;
     float k = s.l / cote;
+    if (ray <= 0 && std::fabs(cote - s.l) < .02f) { collerDirect(d, s, (int)std::floor(x + .5f), (int)std::floor(y + .5f), a); return; }
     for (int j = std::max(0, (int)y); j < std::min(d.h, (int)std::ceil(y + cote)); j++)
         for (int i = std::max(0, (int)x); i < std::min(d.l, (int)std::ceil(x + cote)); i++) {
             float u = i + .5f - x, v = j + .5f - y, f = a;
@@ -58,46 +55,111 @@ static void collerLisse(Image& d, const Image& s, float x, float y, float cote, 
                 c = 0;
                 for (int b = 0; b < 32; b += 8) { uint32_t t = 2; for (uint32_t z : q) t += (z >> b) & 255; c |= (t / 4) << b; }
             } else c = bilineaire(s, u * k, v * k);
+            if (!c) continue;
             uint32_t& o = d.en(i, j);
             o = poser(o, f < 1 ? estomper(c, f) : c);
         }
 }
-static void pave(Image& d, float x, float y, float l, float h, float r, COLORREF c, float a, float lisere = 0, float ech = 1) {
+// Rectangle arrondi, avec un liseré clair facultatif. Le milieu de chaque ligne, uniforme, est rempli d'un coup.
+static void paveVers(uint32_t* bits, int L, int H, float x, float y, float l, float h, float r, COLORREF c, float a, float lisere = 0, float ech = 1) {
+    if (l <= 0 || h <= 0 || (a <= 0 && lisere <= 0)) return;
     r = std::min(r, std::min(l, h) / 2);
-    for (int j = std::max(0, (int)y - 1); j < std::min(d.h, (int)(y + h) + 2); j++)
-        for (int i = std::max(0, (int)x - 1); i < std::min(d.l, (int)(x + l) + 2); i++) {
-            float t = distance(i + .5f - x, j + .5f - y, l, h, r), k = couverture(t);
-            if (k <= 0) continue;
-            uint32_t& o = d.en(i, j);
-            if (a > 0) o = poser(o, pre(c, k * a));
-            if (lisere > 0) o = poser(o, pre(RGB(255, 255, 255), k * lisere * std::clamp(1.2f * ech + t, 0.f, 1.f)));
+    int i0 = std::max(0, (int)std::floor(x) - 1), i1 = std::min(L, (int)(x + l) + 2);
+    float bord = std::max(r, lisere > 0 ? 1.2f * ech + 1 : 1.f) + 1;
+    int m0 = std::clamp((int)std::ceil(x + bord), i0, i1), m1 = std::clamp((int)(x + l - bord), i0, i1);
+    for (int j = std::max(0, (int)std::floor(y) - 1); j < std::min(H, (int)(y + h) + 2); j++) {
+        uint32_t* o = bits + (size_t)j * L;
+        auto point = [&](float px, uint32_t& p, uint32_t& q) {
+            float t = distance(px, j + .5f - y, l, h, r), k = couverture(t);
+            p = k > 0 && a > 0 ? pre(c, k * a) : 0;
+            q = k > 0 && lisere > 0 ? pre(RGB(255, 255, 255), k * lisere * std::clamp(1.2f * ech + t, 0.f, 1.f)) : 0;
+        };
+        uint32_t p, q;
+        for (int i = i0; i < i1; i++) {
+            if (i == m0 && m1 > m0) {
+                point(l / 2, p, q);
+                if (p >> 24 == 255 && !q) std::fill(o + m0, o + m1, p);
+                else if (p || q) for (; i < m1; i++) { if (p) o[i] = poser(o[i], p); if (q) o[i] = poser(o[i], q); }
+                i = m1;
+                if (i >= i1) break;
+            }
+            point(i + .5f - x, p, q);
+            if (p) o[i] = poser(o[i], p);
+            if (q) o[i] = poser(o[i], q);
         }
+    }
 }
-static void ecrireImage(Image& im, const std::wstring& t, RECT r, HFONT f, COLORREF c, UINT o = DT_LEFT, float a = 1) {
-    r.left = std::max(0L, r.left); r.top = std::max(0L, r.top);
-    r.right = std::min((LONG)im.l, r.right); r.bottom = std::min((LONG)im.h, r.bottom);
-    if (t.empty() || r.right <= r.left || r.bottom <= r.top) return;
-    Dib d(r.right - r.left, r.bottom - r.top);
-    if (!d) return;
+static void pave(Image& d, float x, float y, float l, float h, float r, COLORREF c, float a, float lisere = 0, float ech = 1) { paveVers(d.p.data(), d.l, d.h, x, y, l, h, r, c, a, lisere, ech); }
+
+// Textes : Windows ne dessine chaque mot qu'une fois. On garde sa forme, rognée au plus juste, et on la recolore à volonté.
+struct Trace { int x = 0, y = 0, l = 0, h = 0; ULONGLONG vu = 0; HFONT f = nullptr; std::vector<uint8_t> a; };
+static std::map<std::wstring, Trace> g_traces;
+static std::map<std::pair<HFONT, std::wstring>, int> g_largeurs;
+static void jeterPolice(HFONT& f) {
+    if (!f) return;
+    for (auto i = g_traces.begin(); i != g_traces.end();) i = i->second.f == f ? g_traces.erase(i) : std::next(i);
+    for (auto i = g_largeurs.begin(); i != g_largeurs.end();) i = i->first.first == f ? g_largeurs.erase(i) : std::next(i);
+    DeleteObject(f);
+    f = nullptr;
+}
+static const Trace& tracer(const std::wstring& t, int l, int h, HFONT f, UINT o) {
+    static ULONGLONG tour;
+    std::wstring cle = t + L"\x1" + std::to_wstring((UINT_PTR)f) + L"/" + std::to_wstring(l) + L"/" + std::to_wstring(h) + L"/" + std::to_wstring(o);
+    auto i = g_traces.find(cle);
+    if (i != g_traces.end()) { i->second.vu = ++tour; return i->second; }
+    if (g_traces.size() > 220) for (auto k = g_traces.begin(); k != g_traces.end();) k = k->second.vu + 150 < tour ? g_traces.erase(k) : std::next(k);
+    Trace& r = g_traces[cle];
+    r.f = f;
+    r.vu = ++tour;
+    Dib d(l, h);
+    if (!d) return r;
     d.remplir(0);
-    SelectObject(d.dc, f);
+    HGDIOBJ v = SelectObject(d.dc, f);
     SetBkMode(d.dc, TRANSPARENT);
     SetTextColor(d.dc, RGB(255, 255, 255));
-    RECT q{0, 0, d.l, d.h};
+    RECT q{0, 0, l, h};
     DrawTextW(d.dc, t.c_str(), (int)t.size(), &q, o | DT_NOPREFIX | DT_END_ELLIPSIS | ((o & DT_WORDBREAK) ? 0 : DT_SINGLELINE | DT_VCENTER));
     GdiFlush();
-    for (int y = 0; y < d.h; y++)
-        for (int x = 0; x < d.l; x++)
-            if (uint32_t k = (d.bits[(size_t)y * d.l + x] >> 8) & 255) { uint32_t& p = im.en(r.left + x, r.top + y); p = poser(p, pre(c, k / 255.f * a)); }
+    SelectObject(d.dc, v);
+    int x0 = l, x1 = 0, y0 = h, y1 = 0;
+    for (int y = 0; y < h; y++) for (int x = 0; x < l; x++) if (d.bits[(size_t)y * l + x] & 0xFF00) { x0 = std::min(x0, x); x1 = std::max(x1, x + 1); y0 = std::min(y0, y); y1 = std::max(y1, y + 1); }
+    if (x1 <= x0) return r;
+    r.x = x0; r.y = y0; r.l = x1 - x0; r.h = y1 - y0;
+    r.a.resize((size_t)r.l * r.h);
+    for (int y = 0; y < r.h; y++) for (int x = 0; x < r.l; x++) r.a[(size_t)y * r.l + x] = (uint8_t)(d.bits[(size_t)(y + y0) * l + x + x0] >> 8);
+    return r;
 }
+static void ecrireVers(uint32_t* bits, int L, int H, const std::wstring& t, RECT r, HFONT f, COLORREF c, UINT o = DT_LEFT, float a = 1) {
+    if (t.empty() || r.right <= r.left || r.bottom <= r.top || a <= 0) return;
+    const Trace& k = tracer(t, r.right - r.left, r.bottom - r.top, f, o);
+    if (k.a.empty()) return;
+    uint32_t nuance[256];
+    bool fait[256]{};
+    int X = r.left + k.x, Y = r.top + k.y;
+    for (int y = std::max(0, -Y); y < std::min(k.h, H - Y); y++) {
+        const uint8_t* q = &k.a[(size_t)y * k.l];
+        uint32_t* s = bits + (size_t)(Y + y) * L + X;
+        for (int x = std::max(0, -X); x < std::min(k.l, L - X); x++) {
+            uint8_t v = q[x];
+            if (!v) continue;
+            if (!fait[v]) { fait[v] = true; nuance[v] = pre(c, v / 255.f * a); }
+            s[x] = poser(s[x], nuance[v]);
+        }
+    }
+}
+static void ecrireImage(Image& im, const std::wstring& t, RECT r, HFONT f, COLORREF c, UINT o = DT_LEFT, float a = 1) { ecrireVers(im.p.data(), im.l, im.h, t, r, f, c, o, a); }
 static int largeurTexte(const std::wstring& t, HFONT f) {
+    auto cle = std::make_pair(f, t);
+    auto i = g_largeurs.find(cle);
+    if (i != g_largeurs.end()) return i->second;
+    if (g_largeurs.size() > 300) g_largeurs.clear();
     HDC dc = CreateCompatibleDC(nullptr);
     HGDIOBJ v = SelectObject(dc, f);
     SIZE z{};
     GetTextExtentPoint32W(dc, t.c_str(), (int)t.size(), &z);
     SelectObject(dc, v);
     DeleteDC(dc);
-    return z.cx;
+    return g_largeurs[cle] = z.cx;
 }
 
 // ------------------------------------------------------------------ Icônes
@@ -239,6 +301,9 @@ static float lireVolume(bool* muet = nullptr) {  // -1 : aucune sortie audio
     return f;
 }
 static void reglerVolume(float f) { if (auto v = sortieAudio(); v.p) { v->SetMasterVolumeLevelScalar(std::clamp(f, 0.f, 1.f), nullptr); if (f > 0) v->SetMute(FALSE, nullptr); } }
+// Pendant un glissement, seule la dernière valeur part vers Windows, sans faire attendre le dessin
+static std::atomic<int> g_volumeVoulu{-1};
+static void demanderVolume(float f) { if (g_volumeVoulu.exchange((int)(std::clamp(f, 0.f, 1.f) * 1000 + .5f)) < 0) enFond([] { int v = g_volumeVoulu.exchange(-1); if (v >= 0) reglerVolume(v / 1000.f); }, true); }
 static void basculerMuet() { bool m; if (lireVolume(&m) >= 0) sortieAudio()->SetMute(!m, nullptr); }
 
 static std::wstring exeDe(DWORD pid) {
@@ -259,7 +324,8 @@ static std::wstring nomJoli(const std::wstring& exe) {
     if (r.empty()) { r = nomFichier(exe); r = r.substr(0, r.rfind(L'.')); if (!r.empty()) CharUpperBuffW(&r[0], 1); }
     return r;
 }
-struct SonAppli { std::wstring nom; float volume; bool muet; Com<ISimpleAudioVolume> ctl; };
+struct SonAppli { std::wstring nom; float volume = 1; bool muet = false; };
+static std::vector<std::pair<std::wstring, Com<ISimpleAudioVolume>>> g_reglagesSon;  // réservé au fil de travail
 // Parcourt les logiciels qui utilisent le son ; « capture » cible les micros
 template <class F> static void parcourirSons(EDataFlow sens, F f) {
     Com<IMMDeviceEnumerator> e;
@@ -284,20 +350,24 @@ template <class F> static void parcourirSons(EDataFlow sens, F f) {
 }
 static std::vector<SonAppli> sonsParAppli() {
     std::vector<SonAppli> r;
+    g_reglagesSon.clear();
     parcourirSons(eRender, [&](DWORD pid, AudioSessionState st, IAudioSessionControl* a) {
         if (st == AudioSessionStateExpired || r.size() >= 5) return;
         SonAppli s;
+        Com<ISimpleAudioVolume> ctl;
         std::wstring exe = exeDe(pid);
         BOOL m = FALSE;
-        if (exe.empty() || FAILED(a->QueryInterface(IIDP(s.ctl))) || FAILED(s.ctl->GetMasterVolume(&s.volume))) return;
-        s.ctl->GetMute(&m);
+        if (exe.empty() || FAILED(a->QueryInterface(IIDP(ctl))) || FAILED(ctl->GetMasterVolume(&s.volume))) return;
+        ctl->GetMute(&m);
         s.muet = m;
         s.nom = nomJoli(exe);
         for (auto& x : r) if (x.nom == s.nom) return;
         r.push_back(s);
+        g_reglagesSon.push_back({s.nom, ctl});
     });
     return r;
 }
+static void reglerSonAppli(const std::wstring& nom, float v) { for (auto& s : g_reglagesSon) if (s.first == nom) { s.second->SetMasterVolume(v, nullptr); s.second->SetMute(FALSE, nullptr); } }
 static bool appelDiscord(DWORD* quel = nullptr) {  // Discord utilise le micro : un appel ou un salon vocal est en cours
     bool oui = false;
     parcourirSons(eCapture, [&](DWORD pid, AudioSessionState st, IAudioSessionControl*) {
@@ -315,7 +385,7 @@ template <class... A> static HRESULT appel(IUnknown* o, int rang, A... a) {
 struct Musique { bool la = false, joue = false; std::wstring titre, artiste, source; Image pochette; };
 enum { M_PRECEDENT = 17, M_LECTURE = 20, M_SUIVANT = 16 };
 static CRITICAL_SECTION g_csMusique;
-static Musique g_musique;
+static std::shared_ptr<const Musique> g_musique = std::make_shared<Musique>();
 static std::atomic<int> g_ordreMusique{0};
 static std::atomic<bool> g_musiqueVoulue{false};
 static HANDLE g_evMusique, g_filMusique;
@@ -367,20 +437,21 @@ static DWORD WINAPI filMusique(void*) {
                     m.la = !m.titre.empty();
                 }
                 EnterCriticalSection(&g_csMusique);
-                bool meme = m.titre == g_musique.titre && m.artiste == g_musique.artiste;
+                auto avant = g_musique;
+                bool meme = m.titre == avant->titre && m.artiste == avant->artiste;
                 LeaveCriticalSection(&g_csMusique);
                 Com<IUnknown> ref;
-                if (m.la && (!meme || !g_musique.pochette.l) && SUCCEEDED(appel(props, 15, (void**)&ref)) && ref.p) {
+                if (m.la && (!meme || !avant->pochette.l) && SUCCEEDED(appel(props, 15, (void**)&ref)) && ref.p) {
                     Com<IUnknown> op2;
                     Com<IStream> flux;
                     if (SUCCEEDED(appel(ref, 6, (void**)&op2)))
                         if (auto st = attendre(op2); st.p && SUCCEEDED(CreateStreamOverRandomAccessStream(st, IIDP(flux))) && flux.p) m.pochette = fluxVersImage(flux, nullptr, 96, 96, nullptr);
                 }
-                if (meme && !m.pochette.l) { EnterCriticalSection(&g_csMusique); m.pochette = g_musique.pochette; LeaveCriticalSection(&g_csMusique); }
+                if (meme && !m.pochette.l) m.pochette = avant->pochette;
             }
             EnterCriticalSection(&g_csMusique);
-            bool change = m.la != g_musique.la || m.joue != g_musique.joue || m.titre != g_musique.titre || m.artiste != g_musique.artiste || m.pochette.l != g_musique.pochette.l;
-            if (change) g_musique = std::move(m);
+            bool change = m.la != g_musique->la || m.joue != g_musique->joue || m.titre != g_musique->titre || m.artiste != g_musique->artiste || m.pochette.l != g_musique->pochette.l;
+            if (change) g_musique = std::make_shared<Musique>(std::move(m));
             LeaveCriticalSection(&g_csMusique);
             if (change) PostMessageW(g_avertir, WM_MUSIQUE, 0, 0);
             WaitForSingleObject(g_evMusique, 1500);
@@ -399,14 +470,15 @@ static void suivreMusique(bool oui, HWND avertir) {
     if (!oui) {
         SetEvent(g_evMusique);
         EnterCriticalSection(&g_csMusique);
-        g_musique = Musique();
+        g_musique = std::make_shared<Musique>();
         LeaveCriticalSection(&g_csMusique);
     }
 }
-static Musique musique() {
-    if (!g_evMusique) return {};
+static std::shared_ptr<const Musique> musique() {
+    static const auto rien = std::make_shared<const Musique>();
+    if (!g_evMusique) return rien;
     EnterCriticalSection(&g_csMusique);
-    Musique m = g_musique;
+    auto m = g_musique;
     LeaveCriticalSection(&g_csMusique);
     return m;
 }

@@ -1,6 +1,6 @@
 // WinShift - appli de réglages
 #define VL_APPLI
-#define VERSION L"2.2"
+#define VERSION L"2.3"
 #define DEPOT L"https://github.com/6c75636173/WinShift"
 #include "effets.cpp"
 #include <shellapi.h>
@@ -40,6 +40,9 @@ static std::vector<Zone> zones;
 static std::function<void(int)> enGlisse;
 static std::map<std::wstring, float> anim;  // position animée des interrupteurs
 static bool animEnCours = false;
+static float tempsPasse = 0;  // secondes écoulées depuis l'image précédente ; 0 si l'on redessine pour une autre raison
+static Ressort g_glisse;      // défilement en douceur
+static float butDefil = 0;
 
 // ---------------------------------------------------------------- Réglages
 static bool actif(const wchar_t* n) { return allume(n); }
@@ -212,33 +215,11 @@ static void liberer() {
     HeapCompact(GetProcessHeap(), 0);
 }
 
-static void rond(float x, float y, float l, float h, float r, COLORREF c, float a, float lisere = 0) {
-    r = std::min(r, std::min(l, h) / 2);
-    for (int j = std::max(0, (int)y); j < std::min(T->h, (int)(y + h) + 1); j++)
-        for (int i = std::max(0, (int)x); i < std::min(T->l, (int)(x + l) + 1); i++) {
-            float d = distance(i + .5f - x, j + .5f - y, l, h, r), k = couverture(d);
-            if (k <= 0) continue;
-            uint32_t& o = T->bits[(size_t)j * T->l + i];
-            o = poser(o, pre(c, k * a));
-            if (lisere > 0) o = poser(o, pre(BLANC, k * lisere * std::clamp(1.2f * E + d, 0.f, 1.f)));
-        }
-}
+static void rond(float x, float y, float l, float h, float r, COLORREF c, float a, float lisere = 0) { paveVers(T->bits, T->l, T->h, x, y, l, h, r, c, a, lisere, E); }
 static RECT rect(int x, int y, int l, int h) { return {x, y, x + l, y + h}; }
 static bool sur(const RECT& r) { return PtInRect(&r, cur); }
-static void texte(const std::wstring& t, RECT r, HFONT f, COLORREF c, UINT o = DT_LEFT) {
-    SelectObject(T->dc, f);
-    SetBkMode(T->dc, TRANSPARENT);
-    SetTextColor(T->dc, c);
-    if (!(o & DT_WORDBREAK)) o |= DT_SINGLELINE | DT_VCENTER;
-    DrawTextW(T->dc, t.c_str(), (int)t.size(), &r, o | DT_NOPREFIX | DT_END_ELLIPSIS);
-    GdiFlush();
-}
-static int largeur(const std::wstring& t, HFONT f) {
-    SelectObject(T->dc, f);
-    SIZE z{};
-    GetTextExtentPoint32W(T->dc, t.c_str(), (int)t.size(), &z);
-    return z.cx;
-}
+static void texte(const std::wstring& t, RECT r, HFONT f, COLORREF c, UINT o = DT_LEFT) { ecrireVers(T->bits, T->l, T->h, t, r, f, c, o); }
+static int largeur(const std::wstring& t, HFONT f) { return largeurTexte(t, f); }
 static void zone(RECT r, std::function<void()> f, std::function<void(int)> g = nullptr) { zones.push_back({r, f, g, g_desc.nom, g_desc.valeur, g_desc.role, g_desc.etat, g_desc.pas, g_groupe, r}); decrire(L""); }
 
 static void paysage(Image& im, int l, int h) {  // fond coloré inventé, sert de décor et d'aperçu
@@ -265,7 +246,7 @@ static void interrupteur(int x, int y, const std::wstring& cle, bool on, std::fu
     decrire(nom, ROLE_SYSTEM_CHECKBUTTON, on ? STATE_SYSTEM_CHECKED : 0, on ? tr(L"allumé") : tr(L"éteint"));
     auto it = anim.emplace(cle, on ? 1.f : 0.f).first;
     float& a = it->second, but = on ? 1.f : 0.f;
-    a += (but - a) * .35f;
+    a += (but - a) * (1 - std::exp(-tempsPasse / .045f));
     if (std::fabs(a - but) < .02f) a = but; else animEnCours = true;
     float l = 44 * E, h = 26 * E;
     rond((float)x, (float)y, l, h, h / 2, BLANC, .16f * (1 - a), .15f);
@@ -433,7 +414,7 @@ static void apercu(int x, int y, int l, int h) {
         for (int j = 0; j < H; j++)
             for (int i = 0; i < L; i++)
                 if (ox + i >= 0 && oy + j >= 0 && ox + i < l && oy + j < h) { uint32_t& o = rendu.en(ox + i, oy + j); o = poser(o, px[(size_t)j * L + i]); }
-        for (HFONT q : {s.police, s.gras, s.symboles}) if (q) DeleteObject(q);
+        for (HFONT* q : {&s.police, &s.gras, &s.symboles}) jeterPolice(*q);
     }
     for (int j = 0; j < h; j++) for (int i = 0; i < l; i++) ecrire(i, j, rendu.en(i, j));
 }
@@ -1158,14 +1139,33 @@ static void peindre(HDC ecran, int l, int h) {
         break;
     }
     BitBlt(ecran, 0, 0, l, h, T->dc, 0, 0, SRCCOPY);
-    SetTimer(W, 2, 15, nullptr);
-    if (!animEnCours) KillTimer(W, 2);
+    tempsPasse = 0;
+    if (animEnCours) demanderImages();
+}
+
+static void defiler(int d) {
+    RECT c;
+    GetClientRect(W, &c);
+    if ((int)std::lround(g_glisse.x) != defil) { g_glisse.poser((float)defil); butDefil = (float)defil; }  // la page a changé entre-temps
+    butDefil = std::clamp(butDefil + d, 0.f, (float)std::max(0, hauteurPage - (int)c.bottom));
+    demanderImages();
+}
+static bool image(float dt) {  // réponse à WM_IMAGE pour la fenêtre de réglages
+    if (!IsWindowVisible(W) || IsIconic(W)) return false;
+    bool bouge = false;
+    if ((int)std::lround(g_glisse.x) != defil) { g_glisse.poser((float)defil); butDefil = (float)defil; }
+    if (g_glisse.avancer(butDefil, dt, 24, .3f)) { bouge = true; defil = (int)std::lround(g_glisse.x); }
+    if (!bouge && !animEnCours) return false;
+    tempsPasse = dt;
+    redessiner();
+    UpdateWindow(W);
+    return bouge || animEnCours;
 }
 
 // ----------------------------------------------------------------- Fenêtre
 static void polices() {
-    for (HFONT f : {fTitre, fGros, fNormal, fGras, fPetit}) if (f) DeleteObject(f);
-    auto c = [](float t, int p) { return CreateFontW(-S(t), 0, 0, 0, p, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI"); };
+    for (HFONT* f : {&fTitre, &fGros, &fNormal, &fGras, &fPetit}) jeterPolice(*f);
+    auto c = [](float t, int p) { return CreateFontW(-S(t), 0, 0, 0, p, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI"); };
     fTitre = c(27, 600); fGros = c(20, 600); fNormal = c(14.5f, 400); fGras = c(14.5f, 600); fPetit = c(12.5f, 400);
 }
 static void icone() {
@@ -1225,11 +1225,8 @@ static LRESULT CALLBACK procAppli(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_GETOBJECT: { LRESULT r; if (repondreAcces(h, w, l, tr(L"Réglages WinShift"), accesAppli, r)) return r; break; }
         case WM_MOUSEWHEEL: case WM_KEYDOWN: {
             if (m == WM_KEYDOWN && clavier(w)) return 0;
-            RECT c;
-            GetClientRect(h, &c);
             int d = m == WM_MOUSEWHEEL ? -GET_WHEEL_DELTA_WPARAM(w) * S(80) / 120 : w == VK_DOWN ? S(60) : w == VK_UP ? -S(60) : w == VK_NEXT ? S(400) : w == VK_PRIOR ? -S(400) : 0;
-            defil = std::clamp(defil + d, 0, std::max(0, hauteurPage - (int)c.bottom));
-            redessiner();
+            if (d) defiler(d);
             return 0;
         }
         case WM_SIZE:
@@ -1240,13 +1237,15 @@ static LRESULT CALLBACK procAppli(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_TIMER:
             if (w == 3) { KillTimer(h, 3); barre::maj(); return 0; }
             if (w == 4) { barre::seconde(); return 0; }
-            if (w == 7) { KillTimer(h, 7); if (barre::g_enMarche) { barre::toutPlacer(); if (barre::voletOuvert() == 3) barre::afficherVolet(); } return 0; }
+            if (w == 7) { KillTimer(h, 7); if (barre::g_enMarche) { if (barre::g_iconesPlace) barre::toutPlacer(); else barre::toutAfficher(); barre::g_iconesPlace = false; if (barre::voletOuvert() == 3) barre::afficherVolet(); } return 0; }
             if (w == 5) { KillTimer(h, 5); if (barre::g_enMarche) barre::recreer(); return 0; }
             if (w == 6) { KillTimer(h, 6); if (barre::g_enMarche) barre::toutPlacer(true); return 0; }
-            if (w == 1) { surveiller(); if (page == 4 && IsWindowVisible(h)) redessiner(); } else redessiner();
+            if (w == 1) { surveiller(); if (page == 4 && IsWindowVisible(h)) redessiner(); }
             return 0;
-        case WM_MUSIQUE: barre::toutPlacer(); barre::afficherVolet(); return 0;
-        case WM_LUMIERE: barre::rouvrirCentre(); return 0;
+        case WM_IMAGE: { float dt = tempsImage(); bool b = barre::image(dt), a = image(dt); finImage(a || b); return 0; }
+        case WM_RETOUR: executerRetour(l); return 0;
+        case WM_MUSIQUE: if (barre::g_enMarche) { barre::toutPlacer(); barre::afficherVolet(); } return 0;
+        case WM_LUMIERE: barre::afficherVolet(); return 0;
         case WM_DISPLAYCHANGE: SetTimer(h, 5, 600, nullptr); return 0;
         case WM_SETTINGCHANGE: if (w == SPI_SETDESKWALLPAPER || (l && !lstrcmpW((LPCWSTR)l, L"ImmersiveColorSet"))) SetTimer(h, 6, 700, nullptr); return 0;
         case WM_HOTKEY: if (w == 20) { barre::lanceurClavier(); return 0; }
@@ -1275,7 +1274,6 @@ static LRESULT CALLBACK procAppli(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         case WM_CLOSE: {
             ShowWindow(h, SW_HIDE);
-            KillTimer(h, 2);
             liberer();
             adapterMinuteur();
             static bool dit;
@@ -1332,6 +1330,7 @@ int WINAPI wWinMain(HINSTANCE i, HINSTANCE, PWSTR, int) {
     c.cbSize = sizeof c; c.lpfnWndProc = procAppli; c.hInstance = i; c.lpszClassName = L"WinShiftAppli"; c.hIcon = c.hIconSm = LoadIconW(i, MAKEINTRESOURCEW(1));
     RegisterClassExW(&c);
     W = CreateWindowExW(0, L"WinShiftAppli", L"WinShift", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, S(1040), S(720), nullptr, nullptr, i, nullptr);
+    g_cadenceVers = W;
     BOOL sombre = TRUE;
     DwmSetWindowAttribute(W, 20, &sombre, sizeof sombre);
     icone();

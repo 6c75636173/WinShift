@@ -64,7 +64,7 @@ static void ecrireValeur(const std::wstring& nom, const std::wstring& v) {
 }
 static std::wstring nomEvenement(DWORD pid) { return L"Local\\WinShift_" + std::to_wstring(pid); }
 // À changer avec le moteur : repère un ancien moteur resté en mémoire après une mise à jour
-static std::wstring nomVersion(DWORD pid) { return L"Local\\WinShift_moteur3_" + std::to_wstring(pid); }
+static std::wstring nomVersion(DWORD pid) { return L"Local\\WinShift_moteur4_" + std::to_wstring(pid); }
 
 static bool allume(const std::wstring& nom) {
     std::wstring v = lireValeur(nom);

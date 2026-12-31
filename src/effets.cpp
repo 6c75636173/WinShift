@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <emmintrin.h>
 #include <string>
 #include <vector>
 
@@ -175,18 +176,54 @@ static uint32_t estomper(uint32_t c, float f) {
     uint32_t m = (uint32_t)(std::clamp(f, 0.f, 1.f) * 256);
     return ((((c >> 8) & 0xFF00FF) * m) & 0xFF00FF00) | ((((c & 0xFF00FF) * m) >> 8) & 0xFF00FF);
 }
-// "s" posé sur "d", les deux en alpha prémultiplié
-static uint32_t poser(uint32_t d, uint32_t s) {
+// "s" posé sur "d", les deux en alpha prémultiplié. Deux couleurs à la fois, sans division.
+static inline uint32_t poser(uint32_t d, uint32_t s) {
     uint32_t a = s >> 24;
-    if (a == 255) return s;
+    if (a == 255 || !d) return s;
     if (!s) return d;
-    uint32_t r = 0, i = 255 - a;
-    for (int k = 0; k < 32; k += 8) {
-        uint32_t v = ((d >> k) & 255) * i + 127;
-        r |= std::min(255u, ((s >> k) & 255) + v / 255) << k;
-    }
-    return r;
+    uint32_t i = 255 - a, rb = (d & 0xFF00FF) * i + 0x800080, ag = ((d >> 8) & 0xFF00FF) * i + 0x800080;
+    rb = ((rb + ((rb >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF;
+    ag = (ag + ((ag >> 8) & 0xFF00FF)) & 0xFF00FF00;
+    return s + (rb | ag);
 }
+static inline uint32_t bilineaire(const Image& s, float x, float y) {
+    x = std::clamp(x - .5f, 0.f, s.l - 1.f);
+    y = std::clamp(y - .5f, 0.f, s.h - 1.f);
+    int i = (int)x, j = (int)y, fx = (int)((x - i) * 256), fy = (int)((y - j) * 256), i1 = i + 1 < s.l ? i + 1 : i;
+    const uint32_t *a = &s.p[(size_t)j * s.l], *b = j + 1 < s.h ? a + s.l : a;
+    __m128i z = _mm_setzero_si128(), r = _mm_set1_epi16(128);
+    auto lire = [&](uint32_t c) { return _mm_unpacklo_epi8(_mm_cvtsi32_si128((int)c), z); };
+    auto mel = [&](__m128i u, __m128i v, int f) { return _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(_mm_mullo_epi16(u, _mm_set1_epi16((short)(256 - f))), _mm_mullo_epi16(v, _mm_set1_epi16((short)f))), r), 8); };
+    __m128i c = mel(mel(lire(a[i]), lire(a[i1]), fx), mel(lire(b[i]), lire(b[i1]), fx), fy);
+    return (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(c, c));
+}
+
+// ------------------------------------------------------------- Mouvements
+// Tout avance selon le temps écoulé, jamais selon le nombre d'images : même vitesse à 60 comme à 240 Hz.
+static double millisecondes() {
+    static const double k = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return 1000. / f.QuadPart; }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart * k;
+}
+struct Ressort {  // rejoint sa cible sans rebond ; garde son élan si la cible change en route
+    float x = 0, v = 0;
+    bool avancer(float but, float dt, float raideur, float fin = .002f) {  // dt en secondes ; vrai si ça bouge encore
+        if (x == but && v == 0) return false;
+        float d = x - but, t = v + raideur * d, e = std::exp(-raideur * dt);
+        x = but + (d + t * dt) * e;
+        v = (v - raideur * t * dt) * e;
+        if (std::fabs(x - but) < fin && std::fabs(v) < fin * 20) { x = but; v = 0; }
+        return true;
+    }
+    void poser(float a) { x = a; v = 0; }
+};
+// Attend le prochain rafraîchissement de l'écran. Faux si Windows ne sait pas le dire : à l'appelant de patienter.
+static bool attendreImage() {
+    double a = millisecondes();
+    return SUCCEEDED(DwmFlush()) && millisecondes() - a > .8;
+}
+
 // Distance signée à un rectangle arrondi (négative à l'intérieur), avec la normale
 static float distance(float x, float y, float l, float h, float r, float* nx = nullptr, float* ny = nullptr) {
     float cx = x - l / 2, cy = y - h / 2, qx = std::fabs(cx) - l / 2 + r, qy = std::fabs(cy) - h / 2 + r;
@@ -216,11 +253,28 @@ static void flouLigne(const uint32_t* s, uint32_t* d, int n, int pasS, int pasD,
 }
 static void flouter(Image& im, int r) {
     if (r < 1 || im.p.empty()) return;
-    std::vector<uint32_t> t(im.p.size());
-    for (int passe = 0; passe < 3; passe++) {
-        for (int y = 0; y < im.h; y++) flouLigne(&im.p[(size_t)y * im.l], &t[(size_t)y * im.l], im.l, 1, 1, r);
-        for (int x = 0; x < im.l; x++) flouLigne(&t[x], &im.p[x], im.h, im.l, im.l, r);
+    // Un grand flou n'a pas besoin de tous les pixels : on réduit d'abord, on agrandit en douceur ensuite
+    int s = r >= 10 ? 4 : r >= 4 ? 2 : 1;
+    if (im.l < 4 * s || im.h < 4 * s) s = 1;
+    Image q;
+    Image& c = s > 1 ? q : im;
+    if (s > 1) {
+        q.taille((im.l + s - 1) / s, (im.h + s - 1) / s);
+        for (int y = 0; y < q.h; y++)
+            for (int x = 0; x < q.l; x++) {
+                uint32_t b = 0, g = 0, v = 0, n = 0;
+                for (int j = y * s; j < std::min(im.h, y * s + s); j++)
+                    for (int i = x * s; i < std::min(im.l, x * s + s); i++, n++) { uint32_t k = im.p[(size_t)j * im.l + i]; b += k & 255; g += (k >> 8) & 255; v += (k >> 16) & 255; }
+                q.en(x, y) = 0xFF000000 | ((v / n) << 16) | ((g / n) << 8) | (b / n);
+            }
+        r = std::max(1, (r + s / 2) / s);
     }
+    std::vector<uint32_t> t(c.p.size());
+    for (int passe = 0; passe < 3; passe++) {
+        for (int y = 0; y < c.h; y++) flouLigne(&c.p[(size_t)y * c.l], &t[(size_t)y * c.l], c.l, 1, 1, r);
+        for (int x = 0; x < c.l; x++) flouLigne(&t[x], &c.p[x], c.h, c.l, c.l, r);
+    }
+    if (s > 1) for (int y = 0; y < im.h; y++) for (int x = 0; x < im.l; x++) im.en(x, y) = bilineaire(q, (x + .5f) / s, (y + .5f) / s);
 }
 
 struct Palette {
@@ -248,60 +302,95 @@ static Palette palette(const Reglages& r) {
 
 static float luminance(uint32_t c) { return (((c >> 16) & 255) * .299f + ((c >> 8) & 255) * .587f + (c & 255) * .114f) / 255; }
 
-// Fabrique la plaque de verre. "fond" est la capture de l'écran, avec une marge "m" autour du panneau l x h.
-static void verre(Image& fond, Image& sortie, int m, int l, int h, float ech, const Reglages& r, const Palette& pal, bool dejaFlou = false) {
-    if (!dejaFlou) flouter(fond, (int)(r.flou * ech / 2 + .5f));
-    // Lisibilité : on renforce la teinte si l'arrière-plan est trop proche de la couleur du texte
+// Force de la teinte : renforcée si l'arrière-plan est trop proche de la couleur du texte.
+static float teinteLisible(const Image& fond, RECT z, const Palette& pal) {
     std::vector<float> lum;
-    for (int y = m; y < m + h; y += 6)
-        for (int x = m; x < m + l; x += 6) lum.push_back(luminance(fond.lire(x, y)));
-    float op = pal.opacite;
-    if (!lum.empty()) {
-        size_t k = pal.clair ? lum.size() / 10 : lum.size() * 9 / 10;
-        std::nth_element(lum.begin(), lum.begin() + k, lum.end());
-        float f = lum[k], t = luminance(((uint32_t)GetRValue(pal.teinte) << 16) | (GetGValue(pal.teinte) << 8) | GetBValue(pal.teinte));
-        float cible = pal.cible;
-        if (pal.clair ? f < cible : f > cible) op = std::max(op, std::clamp((f - cible) / (std::fabs(f - t) < .02f ? .02f : f - t), 0.f, .94f));
-    }
+    for (int y = z.top; y < z.bottom; y += 6)
+        for (int x = z.left; x < z.right; x += 6) lum.push_back(luminance(fond.lire(x, y)));
+    if (lum.empty()) return pal.opacite;
+    size_t k = pal.clair ? lum.size() / 10 : lum.size() * 9 / 10;
+    std::nth_element(lum.begin(), lum.begin() + k, lum.end());
+    float f = lum[k], t = luminance(((uint32_t)GetRValue(pal.teinte) << 16) | (GetGValue(pal.teinte) << 8) | GetBValue(pal.teinte));
+    if (pal.clair ? f >= pal.cible : f <= pal.cible) return pal.opacite;
+    return std::max(pal.opacite, std::clamp((f - pal.cible) / (std::fabs(f - t) < .02f ? .02f : f - t), 0.f, .94f));
+}
+
+// Fabrique la plaque de verre. « fond » est la capture de l'écran, avec une marge « m » autour du panneau l x h.
+// « ox, oy » : où commence la plaque (marge comprise) dans une capture plus grande. « op » : force de teinte déjà connue, sinon -1.
+static void verre(Image& fond, Image& sortie, int m, int l, int h, float ech, const Reglages& r, const Palette& pal, bool dejaFlou = false, int ox = 0, int oy = 0, float op = -1) {
+    if (!dejaFlou) flouter(fond, (int)(r.flou * ech / 2 + .5f));
+    if (op < 0) op = teinteLisible(fond, {ox + m, oy + m, ox + m + l, oy + m + h}, pal);
     float sat = 1 + r.saturation / 100.f, bordClair = r.lisereMenu / 50.f;
     float ray = std::min(r.arrondi * ech, std::min(l, h) / 2.f), bande = 16 * ech, force = r.liquide / 100.f * 26 * ech;
     sortie.taille(l + 2 * m, h + 2 * m);
-    float tr = GetRValue(pal.teinte), tg = GetGValue(pal.teinte), tb = GetBValue(pal.teinte);
-    for (int y = 0; y < sortie.h; y++)
-        for (int x = 0; x < sortie.l; x++) {
-            float px = x - m + .5f, py = y - m + .5f, nx, ny, d = distance(px, py, (float)l, (float)h, ray, &nx, &ny);
-            uint32_t s = 0;
-            if (r.ombre && d > -1.5f) {
-                float ds = distance(px, py - 5 * ech, (float)l, (float)h, ray), k = std::clamp(1 - ds / (m - 6 * ech), 0.f, 1.f);
-                s = pre(RGB(0, 0, 0), k * k * .0068f * r.ombreForce);
-            }
-            float c = couverture(d);
-            if (c > 0) {
-                float sx = (float)x, sy = (float)y;
-                if (force > 0 && d > -bande) {  // le bord agit comme une lentille
-                    float e = 1 + std::min(d, 0.f) / bande;
-                    e = e * e * force;
-                    sx -= nx * e;
-                    sy -= ny * e;
-                }
-                uint32_t q = fond.lire((int)(sx + .5f), (int)(sy + .5f));
-                float R = (float)((q >> 16) & 255), G = (float)((q >> 8) & 255), B = (float)(q & 255), g = R * .299f + G * .587f + B * .114f;
-                auto fin = [&](float v, float t) { v = std::clamp(g + (v - g) * sat, 0.f, 255.f); return v + (t - v) * op; };
-                R = fin(R, tr); G = fin(G, tg); B = fin(B, tb);
-                if (r.grain) {  // grain discret, comme un verre sablé
-                    uint32_t u = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
-                    u = (u ^ (u >> 13)) * 1274126177u;
-                    float b = ((int)((u >> 16) & 255) - 128) * r.grain * .0016f;
-                    R = std::clamp(R + b, 0.f, 255.f); G = std::clamp(G + b, 0.f, 255.f); B = std::clamp(B + b, 0.f, 255.f);
-                }
-                // liseré : plus vif en haut à gauche et en bas à droite, comme une lumière rasante
-                float lis = std::clamp(1.35f * ech + d, 0.f, 1.f), dir = std::fabs(nx * .45f + ny * .89f);
-                float a = std::min(1.f, bordClair * (lis * (.26f + .44f * dir) + std::clamp(1 + d / (9 * ech), 0.f, 1.f) * .07f));
-                R += (255 - R) * a; G += (255 - G) * a; B += (255 - B) * a;
-                s = poser(s, pre(RGB((int)R, (int)G, (int)B), c));
-            }
-            sortie.en(x, y) = s;
+    // Calcul couleur : quatre valeurs d'un coup (bleu, vert, rouge, rien)
+    const __m128 T = _mm_set_ps(0, GetRValue(pal.teinte), GetGValue(pal.teinte), GetBValue(pal.teinte)), OP = _mm_set1_ps(op), RESTE = _mm_set1_ps(1 - op), SAT = _mm_set1_ps(sat);
+    const __m128 ZERO = _mm_setzero_ps(), PLEIN = _mm_set1_ps(255), PR = _mm_set1_ps(.299f), PG = _mm_set1_ps(.587f), PB = _mm_set1_ps(.114f);
+    auto teinter = [&](uint32_t q, __m128 a, float grain) {
+        __m128i z = _mm_setzero_si128();
+        __m128 v = _mm_cvtepi32_ps(_mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128((int)q), z), z));
+        __m128 g = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_shuffle_ps(v, v, 0xAA), PR), _mm_mul_ps(_mm_shuffle_ps(v, v, 0x55), PG)), _mm_mul_ps(_mm_shuffle_ps(v, v, 0), PB));
+        v = _mm_min_ps(_mm_max_ps(_mm_add_ps(g, _mm_mul_ps(_mm_sub_ps(v, g), SAT)), ZERO), PLEIN);
+        v = _mm_add_ps(_mm_mul_ps(v, RESTE), _mm_mul_ps(T, OP));
+        if (grain != 0) v = _mm_min_ps(_mm_max_ps(_mm_add_ps(v, _mm_set1_ps(grain)), ZERO), PLEIN);
+        v = _mm_add_ps(v, _mm_mul_ps(_mm_sub_ps(PLEIN, v), a));
+        __m128i i = _mm_cvttps_epi32(v);
+        i = _mm_packs_epi32(i, i);
+        return ((uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(i, i)) & 0xFFFFFF) | 0xFF000000;
+    };
+    // Ce que vaut un point du verre : sa forme, son ombre, son reflet et ce qu'il va chercher derrière
+    struct Point { float c, a, dx, dy; uint32_t ombre; };
+    auto point = [&](float px, float py) {
+        Point p{};
+        float nx, ny, d = distance(px, py, (float)l, (float)h, ray, &nx, &ny);
+        if (r.ombre && d > -1.5f) {
+            float ds = distance(px, py - 5 * ech, (float)l, (float)h, ray), k = std::clamp(1 - ds / (m - 6 * ech), 0.f, 1.f);
+            p.ombre = pre(RGB(0, 0, 0), k * k * .0068f * r.ombreForce);
         }
+        p.c = couverture(d);
+        if (p.c <= 0) return p;
+        if (force > 0 && d > -bande) {  // le bord agit comme une lentille
+            float e = 1 + std::min(d, 0.f) / bande;
+            e = e * e * force;
+            p.dx = -nx * e;
+            p.dy = -ny * e;
+        }
+        // liseré : plus vif en haut à gauche et en bas à droite, comme une lumière rasante
+        float lis = std::clamp(1.35f * ech + d, 0.f, 1.f), dir = std::fabs(nx * .45f + ny * .89f);
+        p.a = std::min(1.f, bordClair * (lis * (.26f + .44f * dir) + std::clamp(1 + d / (9 * ech), 0.f, 1.f) * .07f));
+        return p;
+    };
+    auto colorer = [&](const Point& p, uint32_t q, int x, int y) {
+        float g = 0;
+        if (r.grain) {  // grain discret, comme un verre sablé
+            uint32_t u = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+            u = (u ^ (u >> 13)) * 1274126177u;
+            g = ((int)((u >> 16) & 255) - 128) * r.grain * .0016f;
+        }
+        uint32_t c = teinter(q, _mm_set1_ps(p.a), g);
+        return p.c >= 1 ? c : poser(p.ombre, estomper(c, p.c));
+    };
+    // Loin des deux bouts, toute une ligne a la même forme : on ne la calcule qu'une fois
+    int bout = m + (int)std::ceil(std::max(ray, bande)) + 1, x1 = bout, x2 = sortie.l - bout;
+    if (x2 <= x1) x1 = x2 = sortie.l;
+    for (int y = 0; y < sortie.h; y++) {
+        float py = y - m + .5f;
+        uint32_t* o = &sortie.p[(size_t)y * sortie.l];
+        for (int x = 0; x < sortie.l; x++) {
+            if (x == x1 && x2 > x1) {
+                Point p = point(l / 2.f, py);
+                if (p.c <= 0) std::fill(o + x1, o + x2, p.ombre);
+                else {
+                    const uint32_t* f = &fond.p[(size_t)std::clamp((int)(y + p.dy + .5f) + oy, 0, fond.h - 1) * fond.l];
+                    for (int i = x1; i < x2; i++) o[i] = colorer(p, f[std::clamp(i + ox, 0, fond.l - 1)], i, y);
+                }
+                x = x2;
+                if (x >= sortie.l) break;
+            }
+            Point p = point(x - m + .5f, py);
+            o[x] = p.c <= 0 ? p.ombre : colorer(p, fond.lire((int)(x + p.dx + .5f) + ox, (int)(y + p.dy + .5f) + oy), x, y);
+        }
+    }
 }
 
 // --------------------------------------------------------- Contenu des menus
@@ -328,7 +417,10 @@ struct Panneau {
     Image plaque, texte, texteChaud;
     int chaud = -1, ouvert = -1;
     float pilY = 0, pilH = 0, pilA = 0, alpha = 0;
-    bool sale = true;
+    bool sale = true, fondu = false;  // à redessiner ; à déplacer ou estomper seulement
+    int vu0 = 0, vu1 = -1, defilVu = -1;  // lignes touchées par la pastille à l'image précédente
+    Dib* surface = nullptr;
+    ~Panneau() { delete surface; }
 };
 
 struct Session {
@@ -344,6 +436,7 @@ struct Session {
     Element choisi;
     HMENU menuChoisi = nullptr;
     ULONGLONG debut = 0, survolDepuis = 0;
+    double image = 0;  // heure de la dernière image
     int survolNiveau = -1, survolElement = -1;
     POINT dernier{-32000, -32000};
     int px(float v) const { return (int)(v * ech + .5f); }
@@ -623,13 +716,15 @@ static void preparer(Session& s, Panneau& p) {
     }
 }
 
-static void composer(Session& s, Panneau& p, uint32_t* bits) {
+static void composer(Session& s, Panneau& p, uint32_t* bits, int y0 = 0, int y1 = 1 << 20) {  // de la ligne y0 à y1 seulement
+    y1 = std::min(y1, p.h);
     int L = p.l + 2 * p.m, bord = s.px((float)s.reg.marge);
     bool plein = s.reg.styleSurvol != L"verre" && s.reg.styleSurvol != L"contour", contour = s.reg.styleSurvol == L"contour";
-    std::copy(p.plaque.p.begin(), p.plaque.p.end(), bits);
+    size_t c0 = y0 <= 0 ? 0 : (size_t)(y0 + p.m) * L, c1 = y1 >= p.h ? p.plaque.p.size() : (size_t)(y1 + p.m) * L;
+    std::copy(p.plaque.p.begin() + c0, p.plaque.p.begin() + c1, bits + c0);
     float ry = p.pilY - p.defil, rl = (float)(p.l - 2 * bord), ray = std::min((float)std::max(4 * s.ech, s.reg.arrondi * s.ech - bord), p.pilH / 2);
     bool gris = p.chaud >= 0 && p.el[p.chaud].grise();
-    for (int y = 0; y < p.h; y++) {
+    for (int y = std::max(0, y0); y < y1; y++) {
         int yc = y + p.defil;
         // fondu en haut et en bas quand la liste défile
         float f = 1;
@@ -667,16 +762,24 @@ static void composer(Session& s, Panneau& p, uint32_t* bits) {
 
 static void presenter(Session& s, Panneau& p) {
     int L = p.l + 2 * p.m, H = p.h + 2 * p.m;
-    Dib d(L, H);
+    bool neuf = !p.surface;
+    if (neuf) p.surface = new Dib(L, H);
+    Dib& d = *p.surface;
     if (!d) return;
-    composer(s, p, d.bits);
     float g = p.alpha;
-    POINT src{}, pos{p.ecran.left - p.m, p.ecran.top - p.m + (int)(s.reg.ouverture == L"fondu" ? 0 : (1 - g) * -6 * s.ech)};
+    POINT src{}, pos{p.ecran.left - p.m, p.ecran.top - p.m + (int)std::floor((s.reg.ouverture == L"fondu" ? 0 : (1 - g) * -9 * s.ech) + .5f)};
     SIZE z{L, H};
-    BLENDFUNCTION b{AC_SRC_OVER, 0, (BYTE)(g * 255), AC_SRC_ALPHA};
-    GdiFlush();
-    UpdateLayeredWindow(p.hwnd, nullptr, &pos, &z, d.dc, &src, 0, &b, ULW_ALPHA);
-    p.sale = false;
+    BLENDFUNCTION b{AC_SRC_OVER, 0, (BYTE)(g * 255 + .5f), AC_SRC_ALPHA};
+    if (p.sale || neuf) {
+        // Seules les lignes où passe la pastille changent, sauf si la liste défile
+        int a = (int)(p.pilY - p.defil) - 2, f = (int)(p.pilY - p.defil + p.pilH) + 3;
+        if (neuf || p.defil != p.defilVu) composer(s, p, d.bits);
+        else composer(s, p, d.bits, std::min(a, p.vu0), std::max(f, p.vu1));
+        p.vu0 = a; p.vu1 = f; p.defilVu = p.defil;
+        GdiFlush();
+    }
+    UpdateLayeredWindow(p.hwnd, nullptr, &pos, &z, d.dc, &src, 0, &b, ULW_ALPHA);  // sinon l'image déjà prête est seulement déplacée ou estompée
+    p.sale = p.fondu = false;
 }
 
 static bool capturer(Panneau& p, Image& im) {
@@ -747,7 +850,7 @@ static bool ouvrirPanneau(Session& s, HMENU menu, UINT pos, POINT pt, const RECT
     p->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kClasse, L"", WS_POPUP, x - p->m, y - p->m, p->l + 2 * p->m,
                               p->h + 2 * p->m, nullptr, nullptr, g_module, nullptr);
     if (!p->hwnd) { delete p; return false; }
-    p->alpha = s.reg.animation ? .15f : 1.f;
+    p->alpha = s.reg.animation ? 0.f : 1.f;
     s.pile.push_back(p);
     presenter(s, *p);
     ShowWindow(p->hwnd, SW_SHOWNOACTIVATE);
@@ -887,19 +990,20 @@ static void caractere(Session& s, wchar_t c) {
 
 static bool animer(Session& s) {
     bool bouge = false;
-    float v = s.reg.animation ? .1f + .6f * s.reg.vitesse / 100 : 1.f;
+    double t = millisecondes();
+    float dt = std::clamp((float)(t - s.image), 1.f, 40.f), tau = 150.f - 1.38f * s.reg.vitesse, v = s.reg.animation ? 1 - std::exp(-dt / tau) : 1.f;
+    s.image = t;
     for (Panneau* p : s.pile) {
-        auto vers = [&](float& a, float b, float seuil) {
+        auto vers = [&](float& a, float b, float seuil, bool& quoi) {
             if (a == b) return;
             a += (b - a) * v;
             if (std::fabs(a - b) < seuil) a = b;
-            p->sale = true;
-            bouge = true;
+            quoi = bouge = true;
         };
-        vers(p->alpha, 1, .02f);
-        vers(p->pilA, p->chaud >= 0 ? 1.f : 0.f, .02f);
-        if (p->chaud >= 0) { vers(p->pilY, (float)p->el[p->chaud].y, .3f); vers(p->pilH, (float)p->el[p->chaud].h, .3f); }
-        if (p->sale) presenter(s, *p);
+        vers(p->alpha, 1, .01f, p->fondu);
+        vers(p->pilA, p->chaud >= 0 ? 1.f : 0.f, .02f, p->sale);
+        if (p->chaud >= 0) { vers(p->pilY, (float)p->el[p->chaud].y, .3f, p->sale); vers(p->pilH, (float)p->el[p->chaud].h, .3f, p->sale); }
+        if (p->sale || p->fondu) presenter(s, *p);
     }
     return bouge;
 }
@@ -908,8 +1012,10 @@ static bool estClic(UINT m) {
     return m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN || m == WM_XBUTTONDOWN || m == WM_NCLBUTTONDOWN || m == WM_NCRBUTTONDOWN || m == WM_NCMBUTTONDOWN ||
            m == WM_LBUTTONDBLCLK || m == WM_RBUTTONDBLCLK || m == WM_NCLBUTTONDBLCLK;
 }
-static bool boutonEnfonce() {
-    return ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000) != 0;
+static bool boutonEnfonce(bool* tape = nullptr) {  // tape : appuyé puis relâché depuis le dernier appel, comme sur un pavé tactile
+    int e = GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON);
+    if (tape) *tape = e & 1;
+    return (e & 0x8000) != 0;
 }
 
 // Clic molette : l'entrée disparaît des prochains menus. L'appli permet de la remettre.
@@ -927,7 +1033,9 @@ static void boucle(Session& s) {
     POINT depart;
     GetCursorPos(&depart);
     while (!s.fini && !g_arret && IsWindow(s.proprietaire)) {
-        MsgWaitForMultipleObjectsEx(0, nullptr, bouge ? 10 : 25, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        // En mouvement : une image par rafraîchissement de l'écran. Au repos : on dort jusqu'au prochain événement.
+        if (!bouge || !attendreImage()) MsgWaitForMultipleObjectsEx(0, nullptr, bouge ? 8 : 25, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (!bouge) s.image = millisecondes() - 8;
         MSG m;
         while (!s.fini && PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE)) {
             // un clic ailleurs ferme le menu et reste dans la file, pour la fenêtre visée
@@ -965,8 +1073,8 @@ static void boucle(Session& s) {
         POINT pt;
         if (GetCursorPos(&pt)) {
             souris(s, pt);
-            bool e = boutonEnfonce();
-            if (e && !enfonceAvant && niveauSous(s, pt) < 0) {
+            bool tape, e = boutonEnfonce(&tape);
+            if ((tape || (e && !enfonceAvant)) && niveauSous(s, pt) < 0) {
                 HWND w = WindowFromPoint(pt);
                 if (GetWindowThreadProcessId(w, nullptr) != moi) break;  // clic dans un autre logiciel
             }

@@ -117,14 +117,14 @@ Le chargement d'une DLL dans un autre programme explique qu'un antivirus puisse 
 
 ## Mémoire
 
-WinShift est écrit en C++ natif, sans moteur web ni .NET, et prend moins de 1 Mo sur le disque. Sa règle : **ne rien garder en mémoire qui ne serve pas maintenant.** Les images sont libérées dès qu'une fenêtre se ferme, et seules les fonctions utiles aux effets allumés sont chargées.
+WinShift est écrit en C++ natif, sans moteur web ni .NET, et prend environ 1,2 Mo sur le disque. Sa règle : **ne rien garder en mémoire qui ne serve pas maintenant.** Les images d'un panneau sont libérées quand il se ferme, et seules les fonctions utiles aux effets allumés sont chargées.
 
 | Mémoire privée, réglages fermés | |
 |---|---:|
 | Programme presque vide, pour comparer | 4,6 Mo |
-| WinShift, menus seuls | 8,3 Mo |
-| WinShift, barre et icônes | 12,7 Mo |
-| `WinShiftSecours.exe` | 3,3 Mo |
+| WinShift, menus seuls | 9 Mo |
+| WinShift, barre et icônes | 15,8 Mo |
+| `WinShiftSecours.exe` | 3,4 Mo |
 
 <sub>Mesuré sous Wine 9. Les valeurs seront différentes sous Windows : la page <b>Performances</b> affiche celles de votre PC.</sub>
 
@@ -177,6 +177,7 @@ Le résultat arrive dans `dist/`.
 | `src/icones.cpp` | Les icônes près de l'horloge |
 | `src/systeme.cpp` | Icônes des applis, son, musique, fond d'écran |
 | `src/luminosite.cpp` | La luminosité des écrans |
+| `src/travail.cpp` | Le rythme des animations et le travail en arrière-plan |
 | `src/acces.cpp` | La description pour les lecteurs d'écran |
 | `src/langue.hpp` | Les textes anglais |
 | `src/secours.c` | La remise en état après un arrêt brutal |
