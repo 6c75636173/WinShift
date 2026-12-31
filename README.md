@@ -4,58 +4,66 @@
 
 # WinShift
 
-**La barre des tâches, le clic droit et les fenêtres de Windows, en verre liquide.**
-C++ natif, sans compte ni connexion. Tout est éteint au départ : tu allumes ce que tu veux.
+**La barre des tâches, le clic droit et les fenêtres de Windows 11, en verre liquide.**
+Gratuit, open source, sans compte ni connexion. Tout est éteint au départ : vous allumez seulement ce qui vous plaît.
+
+[![Télécharger](https://img.shields.io/badge/T%C3%A9l%C3%A9charger-WinShift-3D86FF?style=for-the-badge)](https://github.com/6c75636173/WinShift/releases/latest)
 
 ![Windows 11](https://img.shields.io/badge/Windows-11%20(64%20bits)-3D86FF)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-8B5CF6)
 ![Licence MIT](https://img.shields.io/badge/licence-MIT-22A35A)
 ![État : bêta](https://img.shields.io/badge/%C3%A9tat-b%C3%AAta-F97316)
 
-[Télécharger](https://github.com/6c75636173/WinShift/releases/latest) · [Barre des tâches](#barre-des-tâches) · [Mémoire](#mémoire) · [Questions](#questions) · [English](README.en.md)
+[Fonctions](#fonctions) · [Installation](#installation) · [Sécurité](#sécurité-et-vie-privée) · [Mémoire](#mémoire) · [Questions](#questions) · [English](README.en.md)
 
 <img src="docs/bureau.jpg" alt="Un bureau avec la barre WinShift, une bulle de musique, une bulle Discord et un menu en verre">
 
 </div>
 
-## En bref
+> [!IMPORTANT]
+> WinShift est en **bêta**. Créez un point de restauration avant de remplacer votre barre des tâches.
 
-| Catégorie | Ce que tu peux changer |
-|---|---|
-| **Barre des tâches** | Applis épinglées et ouvertes, lanceur, centre de contrôle, musique, appel Discord, zoom, aperçus, masquage automatique |
-| **Menus** | Verre, cinq thèmes, survol, police, icônes, entrées à masquer, animations |
-| **Fenêtres** | Coins, liseré, barre de titre, fenêtre active en couleur, raccourcis |
-| **Programmes** | Où les effets s'appliquent, et lesquels |
-| **Performances** | Mémoire du PC, logiciels gourmands, économie sur batterie, pause en jeu |
-| **Options** | Styles à partager, raccourci général, diagnostic |
+## Fonctions
 
-## Barre des tâches
+### Barre des tâches
 
 <div align="center"><img src="docs/zoom.gif" alt="Les icônes grossissent au passage de la souris"></div>
 
-- **Tes épinglés sont repris** de la barre de Windows au premier lancement. Glisse les icônes pour les ranger.
-- **Clic** pour ouvrir ou réduire, **molette** pour passer d'une fenêtre à l'autre, **clic molette** pour une nouvelle fenêtre.
-- **Bulle de musique** : titre, pochette et commandes, pour les lecteurs reconnus par Windows (Spotify, navigateurs...).
-- **Bulle Discord** : la durée de l'appel, tant que Discord utilise ton micro.
-- **Masquage automatique, plusieurs écrans, alignement, taille, espacement** et tout le style du verre.
+- **Vos applis** : les épinglées sont reprises de la barre de Windows au premier lancement, et se rangent en les glissant.
+- **Musique** : titre, pochette et commandes, pour les lecteurs que Windows reconnaît.
+- **Appel Discord** : une bulle avec la durée, tant que Discord utilise votre micro.
+- **À votre goût** : taille, zoom, alignement, masquage automatique, plusieurs écrans, aperçus des fenêtres.
 
-| Lanceur | Centre de contrôle | Clic droit |
+| Lanceur avec recherche | Centre de contrôle | Clic droit |
 |---|---|---|
 | ![Lanceur d'applications avec recherche](docs/lanceur.png) | ![Réseau, mode sombre, musique et volume par logiciel](docs/centre.png) | ![Menu d'une appli dans la barre](docs/menu-barre.png) |
 
-La barre tourne dans l'appli WinShift : elle ne charge rien dans tes autres logiciels.
-
-## Menus
+### Menus du clic droit
 
 <div align="center"><img src="docs/themes.gif" alt="Les cinq thèmes : Minuit, Givre, Cristal, Néon, Léger"></div>
 
-WinShift lit le vrai menu de Windows et le redessine. Les commandes restent celles de Windows et de tes logiciels.
+- **Cinq thèmes** modifiables, avec un aperçu en direct.
+- **Le menu complet de Windows 11**, sans passer par « Afficher plus d'options ».
+- **Un tri facile** : un clic molette masque une entrée, l'appli permet de la remettre.
 
-- **Menu complet de Windows 11**, sans passer par « Afficher plus d'options ».
-- **Clic molette sur une entrée** pour ne plus la voir. L'appli permet de la remettre.
-- **Ctrl + clic droit** ouvre toujours le menu normal.
+WinShift redessine le vrai menu : les commandes restent celles de Windows et de vos logiciels.
 
-## Réglages
+### Fenêtres
+
+- Coins arrondis, petits ou carrés, et liseré de couleur
+- Barre de titre en verre dépoli, en Mica ou en couleur unie
+- Fenêtre active repérée par sa propre couleur
+- Raccourcis pour garder une fenêtre au premier plan, la centrer ou la rendre transparente
+
+### Et aussi
+
+- **Performances** : mémoire du PC, logiciels les plus gourmands, économie sur batterie, pause en plein écran
+- **Styles à partager** dans un petit fichier `.winshift`
+- **Par programme** : menus, fenêtres, ou les deux
+
+<details>
+<summary><b>Voir les écrans de réglages</b></summary>
+<br>
 
 | Accueil | Barre des tâches |
 |---|---|
@@ -63,30 +71,44 @@ WinShift lit le vrai menu de Windows et le redessine. Les commandes restent cell
 | **Menus** | **Fenêtres** |
 | ![Réglages des menus avec aperçu en direct](docs/reglages-menus.png) | ![Réglages des fenêtres](docs/reglages-fenetres.png) |
 
+</details>
+
 <sub>Captures faites dans un environnement de test, avec des applis, une musique et un appel de démonstration.</sub>
 
 ## Installation
 
-1. Télécharge `WinShift.zip` dans les [versions publiées](https://github.com/6c75636173/WinShift/releases/latest).
-2. Extrais **tout** le dossier : `WinShift.exe` a besoin de `WinShift.dll` à côté de lui.
-3. Lance `WinShift.exe`, allume un effet, puis clique sur **Personnaliser**.
+**Il vous faut** Windows 11 en 64 bits. La barre de titre en verre demande la version 22H2 ou plus récente.
 
-L'appli n'est pas signée : Windows peut afficher un avertissement. Ne désactive pas ta protection. Si tu préfères, [compile-la toi-même](#compiler).
+1. Téléchargez `WinShift.zip` dans la [dernière version](https://github.com/6c75636173/WinShift/releases/latest).
+2. Extrayez **tout** le dossier : `WinShift.exe` a besoin de `WinShift.dll` à côté de lui.
+3. Lancez `WinShift.exe`, allumez un effet, puis cliquez sur **Personnaliser**.
 
-**Tu avais Verre liquide 1.x ?** Quitte-la, redémarre le PC, puis lance WinShift : tes réglages sont repris.
+L'appli n'est pas signée, Windows peut donc afficher un avertissement. Ne désactivez pas votre protection : en cas de doute, [compilez WinShift vous-même](#compiler).
 
 > [!WARNING]
-> N'ajoute pas de jeux en ligne dans la page Programmes. Un anti-triche peut sanctionner un jeu modifié. WinShift refuse les dossiers de jeux connus, mais ne peut pas tous les reconnaître.
+> N'ajoutez pas de jeux en ligne dans la page Programmes : un anti-triche peut sanctionner un jeu modifié. WinShift refuse les dossiers de jeux connus, mais ne peut pas tous les reconnaître.
+
+### Revenir en arrière
+
+| Situation | Que faire |
+|---|---|
+| Retrouver un menu normal | **Ctrl + clic droit** |
+| Tout éteindre | Accueil, puis **Tout couper** |
+| La barre de Windows n'est pas revenue | Relancez WinShift, éteignez la barre, puis quittez |
+| L'Explorateur ne répond plus | **Ctrl + Maj + Échap**, puis terminez WinShift |
+
+## Sécurité et vie privée
+
+- **Aucune connexion Internet** et aucune statistique. Vos réglages restent sur votre PC, dans `HKCU\Software\WinShift`.
+- **La barre de Windows est masquée, jamais modifiée.** Si WinShift s'arrête brutalement, un petit processus de secours la rétablit.
+- **Pour les menus en verre**, `WinShift.dll` est chargée dans les programmes que vous choisissez. Au départ, c'est l'Explorateur uniquement.
+- **En cas de plantage** d'un programme juste après l'activation, tous les effets sont coupés.
+
+Le chargement d'une DLL dans un autre programme explique qu'un antivirus puisse se méfier. Le code est entièrement ouvert pour que vous puissiez le vérifier.
 
 ## Mémoire
 
-La règle du projet : **ne rien garder en mémoire qui ne serve pas maintenant.**
-
-- **Fenêtre de réglages fermée, images libérées.** Pareil pour le lanceur et le centre de contrôle.
-- **Le fond d'écran n'est lu qu'une fois.** La barre n'en garde que la bande située derrière elle.
-- **Des messages plutôt que des vérifications en boucle.** Windows prévient WinShift quand une fenêtre s'ouvre ou se ferme.
-- **Rien d'allumé, rien de chargé.** Seules les fonctions utiles aux effets choisis sont branchées.
-- **Aucun moteur web.** Pas d'Electron, pas de .NET, et moins de 1 Mo sur le disque.
+WinShift est écrit en C++ natif, sans moteur web ni .NET, et prend moins de 1 Mo sur le disque. Sa règle : **ne rien garder en mémoire qui ne serve pas maintenant.** Les images sont libérées dès qu'une fenêtre se ferme, et seules les fonctions utiles aux effets allumés sont chargées.
 
 | Mémoire privée, réglages fermés | |
 |---|---:|
@@ -95,46 +117,32 @@ La règle du projet : **ne rien garder en mémoire qui ne serve pas maintenant.*
 | WinShift, barre et fenêtres | 12,9 Mo |
 | Processus de secours de la barre | 7,6 Mo |
 
-<sub>Mesuré sous Wine 9 : les valeurs sous Windows seront différentes. La page <b>Performances</b> affiche celles de ton PC.</sub>
+<sub>Mesuré sous Wine 9. Les valeurs seront différentes sous Windows : la page <b>Performances</b> affiche celles de votre PC.</sub>
 
-**Pour consommer le moins possible :** page Performances, bouton **Tout au plus léger**. Laisse éteints **Fond en direct** et **Secondes**, les deux options qui travaillent en continu.
+Pour consommer le moins possible, ouvrez la page Performances et cliquez sur **Tout au plus léger**.
 
-## Comment ça marche
+## Limites connues
 
-| Effet | Technique |
-|---|---|
-| Barre des tâches | Fenêtre de WinShift. Celle de Windows est masquée, jamais modifiée |
-| « Toutes les fenêtres » | Réglages officiels de Windows, appliqués de l'extérieur |
-| Menus, et fenêtres par programme | `WinShift.dll` chargée dans les programmes que **tu** choisis. Au départ, l'Explorateur seulement |
-
-- **Retour à la normale** quand tu quittes l'appli. Si elle s'arrête brutalement, un petit processus de secours rend la barre de Windows.
-- **Sécurité anti-plantage** : si un programme plante juste après l'activation, tous les effets sont coupés.
-- **Aucune connexion Internet**, aucune statistique. Les réglages sont dans `HKCU\Software\WinShift`.
-
-Le chargement d'une DLL explique qu'un antivirus puisse se méfier. Tout le code est ici pour vérifier.
-
-## Limites
-
-- Projet en **bêta** : garde un point de restauration avant de remplacer ta barre des tâches.
-- Les icônes cachées près de l'horloge restent dans la barre de Windows. La flèche **^** la montre pendant 10 secondes.
-- La luminosité n'est pas dans le centre de contrôle.
-- Les menus dessinés par les logiciels eux-mêmes ne changent pas : navigateurs, Discord, VS Code.
-- Programmes 32 bits et programmes lancés en administrateur non pris en charge par les menus.
-- Avec « Fond en direct », la barre n'apparaît pas dans les captures d'écran.
+- Les icônes près de l'horloge restent dans la barre de Windows. La flèche **^** l'affiche pendant 10 secondes.
+- Les menus que les logiciels dessinent eux-mêmes ne changent pas : navigateurs, Discord, VS Code.
+- Les menus en verre ne couvrent ni les programmes 32 bits, ni ceux lancés en administrateur.
+- Avec l'option « Fond en direct », la barre n'apparaît pas dans les captures d'écran.
+- Une fenêtre rendue transparente au clavier le reste après la fermeture de WinShift. Remettez-la d'abord à 100 %.
+- L'interface est en français uniquement.
 
 ## Questions
 
-**La barre de Windows n'est pas revenue ?**
-Relance WinShift, éteins la barre, puis quitte. Sinon, redémarre l'Explorateur depuis le Gestionnaire des tâches (Ctrl + Maj + Échap).
+**WinShift ralentit-il les jeux ?**
+Activez **Pause en plein écran** : les effets se débranchent pendant la partie.
 
-**Fermer l'Explorateur Windows fait-il gagner de la RAM ?**
-Un peu, mais ça n'en vaut pas la peine : `explorer.exe` affiche aussi le bureau, et Windows sait récupérer sa mémoire. S'il rame, **redémarre-le** depuis la page Performances.
+**Fermer l'Explorateur Windows fait-il gagner de la mémoire ?**
+Un peu, mais vous perdez aussi le bureau. S'il rame, redémarrez-le plutôt depuis la page Performances.
 
 **Comment mettre à jour ?**
-Quitte l'appli, redémarre l'Explorateur ou le PC, puis remplace les fichiers.
+Quittez WinShift, redémarrez le PC, puis remplacez les fichiers. Vos réglages sont conservés.
 
 **Comment désinstaller ?**
-Éteins « Lancer avec Windows », quitte l'appli, redémarre le PC, puis supprime le dossier. Pour effacer aussi les réglages, supprime la clé `HKCU\Software\WinShift`.
+Éteignez « Lancer avec Windows », quittez WinShift, redémarrez le PC, puis supprimez le dossier. Pour effacer aussi vos réglages, supprimez la clé `HKCU\Software\WinShift`.
 
 ## Compiler
 
@@ -145,7 +153,11 @@ sudo apt install g++-mingw-w64-x86-64-posix
 sh compiler.sh
 ```
 
-Le résultat arrive dans `dist/`. Sur GitHub, chaque envoi est compilé automatiquement, et un tag comme `v2.0.0` publie une version.
+Le résultat arrive dans `dist/`.
+
+<details>
+<summary><b>Organisation du code</b></summary>
+<br>
 
 | Fichier | Rôle |
 |---|---|
@@ -156,14 +168,16 @@ Le résultat arrive dans `dist/`. Sur GitHub, chaque envoi est compilé automati
 | `src/moteur.cpp` | Ce qui est chargé dans les programmes choisis |
 | `src/config.hpp` | Les réglages et leurs valeurs de départ |
 
+</details>
+
 ## Participer
 
-Ouvre une [*issue*](https://github.com/6c75636173/WinShift/issues) avec une capture et le texte de **Options > Copier un diagnostic**. Relis-le avant de l'envoyer : il contient ta version de Windows, tes réglages et les programmes choisis.
+Un bug, une idée ? [Ouvrez une *issue*](https://github.com/6c75636173/WinShift/issues) avec une capture et le texte de **Options > Copier un diagnostic**. Relisez-le avant de l'envoyer : il contient votre version de Windows, vos réglages et les programmes choisis.
 
 ## Crédits
 
-- [MinHook](https://github.com/TsudaKageyu/minhook) de Tsuda Kageyu, licence BSD 2 clauses.
-- Les mods [Windhawk](https://windhawk.net) *Classic context menu on Windows 11* et *Disable Immersive Context Menus*, pour deux techniques liées au menu de Windows 11.
+- [MinHook](https://github.com/TsudaKageyu/minhook) de Tsuda Kageyu, licence BSD 2 clauses
+- Les mods [Windhawk](https://windhawk.net) *Classic context menu on Windows 11* et *Disable Immersive Context Menus*, pour deux techniques liées au menu de Windows 11
 - [Glass Dock](https://github.com/Nixouuu/glass-dock) de Nixouuu, qui a inspiré la barre. Le code et les dessins de WinShift sont originaux.
 
-Projet indépendant, sans lien avec Microsoft, Apple ni Discord. Sous licence [MIT](LICENSE).
+Projet indépendant, sans lien avec Microsoft, Apple ni Discord. Distribué sous licence [MIT](LICENSE).
