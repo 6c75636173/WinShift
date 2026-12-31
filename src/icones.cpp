@@ -24,7 +24,7 @@ struct DemandeBord {  // place réservée au bord de l'écran, format commun à 
 };
 #pragma pack(pop)
 
-struct Icone { HWND h; UINT id, msg = 0, version = 0; bool aGuid = false, cachee = false; GUID g{}; std::wstring nom; HICON ic = nullptr; Image brute, im; POINT vu{-1, -1}; };
+struct Icone { HWND h; UINT id, msg = 0, version = 0; bool aGuid = false, cachee = false; GUID g{}; std::wstring nom, appli; HICON ic = nullptr; Image brute, im; POINT vu{-1, -1}; };
 static std::vector<Icone> icones;
 static HWND g_faux, g_fauxNotif;
 static bool g_iconesPlace = false;  // il faut refaire la mise en page, pas seulement redessiner

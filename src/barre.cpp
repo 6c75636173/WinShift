@@ -205,6 +205,7 @@ static bool lister() {  // met à jour la liste ; vrai si quelque chose a chang�
 }
 
 #include "icones.cpp"
+#include "liquide.cpp"
 
 // --------------------------------------------------------------- Barre Windows
 static bool g_faireCacher = false;
@@ -248,9 +249,9 @@ static void surveillerBarre(bool oui) {
 }
 
 // ------------------------------------------------------------------- Le dock
-enum Genre { DEMARRER, APP, TRAIT, CORBEILLE, BUREAU, WINDOWS, SYSTEME, HORLOGE, POCHETTE, MORCEAU, PREC, LECTURE, SUIV, DISCORD, ICONE };
+enum Genre { DEMARRER, APP, TRAIT, CORBEILLE, BUREAU, WINDOWS, SYSTEME, BATTERIE, HORLOGE, POCHETTE, MORCEAU, ONDES, PREC, LECTURE, SUIV, DISCORD, ICONE };
 struct El { Genre g; int app; float x, l; int pil; };
-struct Pil { float x, l; COLORREF teinte; bool perso; Genre g; Image plaque; int lp = 0, xp = 0; };
+struct Pil { float x, l; COLORREF teinte; bool perso; Genre g; Image plaque; int lp = 0, xp = 0, hp = 0; };
 struct Dock {
     HWND w = nullptr, bord = nullptr;  // bord : fine bande qui rappelle la barre masquée
     HMONITOR ecran = nullptr;
@@ -262,6 +263,7 @@ struct Dock {
     int H = 0, haut = 0, bas = 0, m = 0;
     std::vector<El> el;
     std::vector<Pil> pil;
+    std::vector<float> bosse;     // la barre se bombe au-dessus des icônes agrandies
     std::vector<float> lueur;     // éclairage de chaque élément au survol
     Image fond, im;               // ce qu'il y a derrière, flouté ; dernière image dessinée
     Dib* surface = nullptr;
@@ -273,7 +275,10 @@ struct Dock {
     float xs = -1;                // souris lissée
     std::wstring nom;             // petit nom affiché au-dessus
     float nomX = 0, nomBas = 0, nomA = 0;
-    bool plein = false, reserve = false, voulueCachee = false, glisse = false, affinite = false, saisie = false;
+    RECT nomR{};
+    uint64_t forme = 0;           // empreinte des bulles : le panneau ouvert suit leurs changements
+    RECT ondes{};                 // petites barres de la musique
+    bool plein = false, reserve = false, voulueCachee = false, glisse = false, affinite = false, saisie = false, seCache = false;
     ULONGLONG survolDepuis = 0;
     HFONT gras = nullptr, petit = nullptr, sym = nullptr;
     uint32_t empreinte = 0;
@@ -294,7 +299,11 @@ static float g_volume = -1;
 static bool g_muet = false, g_enMarche = false;
 static const wchar_t kDock[] = L"WinShiftBarre", kBord[] = L"WinShiftBord", kVolet[] = L"WinShiftVolet", kApercu[] = L"WinShiftApercu";
 static std::function<void()> ouvrirReglages;
-static void ouvrirVolet(int quoi, Dock& d, float x);
+static void ouvrirVolet(int quoi, Dock& d, const El& q);
+static bool trouDe(const Dock& d, int& a, int& b);  // colonnes dont le verre est peint par un panneau ouvert
+static void verrePerime(const Dock& d);
+struct Goutte;
+static std::unique_ptr<Goutte> lacherGoutte();
 static void fermerVolet();
 static void afficherVolet();
 static void fermerApercus();
@@ -302,6 +311,7 @@ static void ouvrirApercus(Dock& d, const El& e);
 static int voletOuvert();
 static HWND fenetreApercus();
 static void preparerVolet(int quoi);
+static bool tuiles() { return actifB(L"dock.tuiles"); }
 static bool cacheAuto() { return actifB(L"dock.autoMasque"); }
 
 static Reglages lireReglages() {
@@ -334,12 +344,16 @@ static std::wstring dureeAppel() {
     if (s >= 3600) wsprintfW(b, L"%d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60)); else wsprintfW(b, L"%d:%02d", (int)(s / 60), (int)(s % 60));
     return b;
 }
+static const wchar_t* policeSymboles() {
+    static const wchar_t* s = policeExiste(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : policeExiste(L"Segoe MDL2 Assets") ? L"Segoe MDL2 Assets" : nullptr;
+    return s;
+}
 static void polices(Dock& d) {
     for (HFONT* f : {&d.gras, &d.petit, &d.sym}) jeterPolice(*f);
     auto c = [&](float t, int p, const wchar_t* n) { return CreateFontW(-(int)(t * d.ech + .5f), 0, 0, 0, p, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, n); };
-    d.gras = c(13, 600, L"Segoe UI");
-    d.petit = c(11.5f, 400, L"Segoe UI");
-    const wchar_t* s = policeExiste(L"Segoe Fluent Icons") ? L"Segoe Fluent Icons" : policeExiste(L"Segoe MDL2 Assets") ? L"Segoe MDL2 Assets" : nullptr;
+    d.gras = c(13.5f, 600, L"Segoe UI");
+    d.petit = c(12, 400, L"Segoe UI");
+    const wchar_t* s = policeSymboles();
     d.sym = s ? c(16, 400, s) : nullptr;
 }
 
@@ -362,9 +376,10 @@ static void disposer(Dock& d, float zoom, std::vector<El>& el, std::vector<Pil>&
     if (actifB(L"dock.musique") && mu->la) {
         debut(MORCEAU);
         float lt = std::min(150 * e, (float)std::max(largeurTexte(mu->titre, d.gras), largeurTexte(mu->artiste, d.petit)) + 4 * e);
-        if (mu->pochette.l) { mettre(POCHETTE, ic); x += 9 * e; }
-        mettre(MORCEAU, lt); x += 6 * e;
-        for (Genre g : {PREC, LECTURE, SUIV}) mettre(g, 24 * e);
+        if (mu->pochette.l) { mettre(POCHETTE, ic * .9f); x += 11 * e; }
+        mettre(MORCEAU, lt); x += 8 * e;
+        if (actifB(L"dock.musiqueBoutons")) for (Genre g : {PREC, LECTURE, SUIV}) mettre(g, 24 * e);
+        else { mettre(ONDES, 19 * e); x += 6 * e; }
         fin();
     }
     debut(APP);
@@ -388,22 +403,23 @@ static void disposer(Dock& d, float zoom, std::vector<El>& el, std::vector<Pil>&
     auto ico = actifB(L"dock.icones") ? iconesVisibles() : std::vector<int>();
     bool dansBarre = lireValeur(L"dock.icones") == L"barre", fleche = (actifB(L"dock.barreWindows") && actifB(L"dock.masquerWindows")) || (dansBarre ? ico.size() > 10 : !ico.empty());
     if (sys || hor || fleche || (dansBarre && !ico.empty())) { x += esp; trait(); x -= esp / 2; }
-    if (fleche) mettre(WINDOWS, 26 * e);
+    if (fleche) mettre(WINDOWS, 30 * e);
     if (dansBarre) for (size_t i = 0; i < ico.size() && i < 10; i++) mettre(ICONE, 27 * e, ico[i]);
     if (sys) {
         SYSTEM_POWER_STATUS b;
-        bool bat = actifB(L"dock.batterie") && GetSystemPowerStatus(&b) && b.BatteryFlag != 128 && b.BatteryLifePercent <= 100;
-        mettre(SYSTEME, (54 + (bat ? 58 : 0)) * e);
+        if (actifB(L"dock.batterie") && GetSystemPowerStatus(&b) && b.BatteryFlag != 128 && b.BatteryLifePercent <= 100) mettre(BATTERIE, 32 * e + largeurTexte(L"000", d.petit) + 14 * e);
+        mettre(SYSTEME, 56 * e);
     }
     if (hor) {
         x += 4 * e;
-        mettre(HORLOGE, std::max(largeurTexte(actifB(L"dock.secondes") ? L"00:00:00" : L"00:00", d.gras), actifB(L"dock.date") ? largeurTexte(date(), d.petit) : 0) + 12 * e);
+        mettre(HORLOGE, std::max(largeurTexte(actifB(L"dock.secondes") ? L"00:00:00" : L"00:00", d.gras), actifB(L"dock.date") ? largeurTexte(date(), d.petit) : 0) + 16 * e);
     }
     if (actifB(L"dock.bureau")) mettre(BUREAU, 12 * e);
     fin();
     if (g_appelDepuis) {
-        debut(DISCORD, RGB(18, 92, 58), true);
-        mettre(DISCORD, ic * .62f + 9 * e + std::max(largeurTexte(tr(L"Discord"), d.gras), largeurTexte(L"0:00:00", d.petit)) + 4 * e);
+        debut(DISCORD, RGB(30, 112, 62), true);
+        x += 6 * e;
+        mettre(DISCORD, 17 * e + ic * .62f + 11 * e + std::max(largeurTexte(tr(L"Discord"), d.gras), largeurTexte(L"0:00:00", d.petit)) + 4 * e);
         fin();
     }
     x -= 10 * e;
@@ -424,13 +440,15 @@ static float largeurRepos(Dock& d) {  // au repos, en comptant ceux qui arrivent
     for (size_t i = 0; i < apps.size(); i++) apps[i].place.x = avant[i];
     return p.empty() ? 0 : p.back().x + p.back().l - p.front().x;
 }
+static float forceTeinte(Dock& d) { int y = d.r.bottom - d.bas - d.H - d.fy; return teinteLisible(d.fond, {d.r.left - d.fx, y, d.r.right - d.fx, y + d.H}, pal); }
 static Dock* trouver(HWND w) { for (Dock* d : docks) if (d->w == w) return d; return nullptr; }
 static void rafraichir(Dock& d) { d.sale = true; demanderImages(); }  // tous les changements d'une même image sont regroupés
 // Le fond (papier peint découpé et flouté, ou photo de l'écran) se prépare dans le fil de travail.
 static void chargerFond(Dock& d, bool forcer = false) {
     bool direct = actifB(L"dock.direct");
-    int y = d.r.bottom - d.bas - d.H - d.m, flou = (int)(reg.flou * d.ech / 2 + .5f);
-    RECT z = direct ? RECT{d.r.left, y, d.r.right, y + d.H + 2 * d.m} : RECT{d.mon.left, y, d.mon.right, y + d.H + 2 * d.m}, mon = d.mon;
+    int flou = (int)(reg.flou * d.ech / 2 + .5f);
+    RECT z = direct ? d.r : RECT{d.mon.left, d.r.top, d.mon.right, d.r.bottom}, mon = d.mon;
+    IntersectRect(&z, &z, &mon);  // un morceau hors de l'écran donnerait une couleur unie
     std::wstring cle = std::to_wstring(z.left) + L"," + std::to_wstring(z.top) + L"," + std::to_wstring(z.right) + L"," + std::to_wstring(z.bottom) + L"," + std::to_wstring(flou) + (direct ? L"d" : L"");
     if (!forcer && !direct && cle == d.cleFond) return;
     if (direct && d.demandeFond) return;  // une photo à la fois
@@ -465,7 +483,8 @@ static void chargerFond(Dock& d, bool forcer = false) {
             d->empreinte = h;
             d->fond = std::move(*im);
             d->fx = z.left; d->fy = z.top;
-            d->teinte = teinteLisible(d->fond, {d->r.left - z.left, d->m, d->r.right - z.left, d->m + d->H}, pal);
+            verrePerime(*d);
+            d->teinte = forceTeinte(*d);
             for (auto& p : d->pil) p.lp = 0;
             rafraichir(*d);
         });
@@ -474,8 +493,10 @@ static void chargerFond(Dock& d, bool forcer = false) {
 static Image g_corbeille;
 static int g_corbeilleVoulue = 0;
 static void toutAfficher();
+static void rythmerOndes(Dock& d);
 static void chargerIcones(Dock& d) {
-    int a = (int)(d.ic + .5f), b = (int)(d.ic * (1 + zoomR() / 100.f) + .5f), t = a * 1000 + b;
+    float taille = d.ic * (tuiles() ? .74f : 1);
+    int a = (int)(taille + .5f), b = (int)(taille * (1 + zoomR() / 100.f) + .5f), t = a * 1000 + b;
     for (auto& p : apps) {
         if (p.voulue == t || p.part) continue;
         p.voulue = t;
@@ -507,6 +528,64 @@ static void dessinerIcone(Image& im, Icone& k, float x, float y, float cote) {
     if (k.im.l != c) k.im = reduire(k.brute, c);
     collerLisse(im, k.im, std::floor(x + .5f), std::floor(y + .5f), (float)c);
 }
+static std::wstring etatBatterie() {
+    SYSTEM_POWER_STATUS b;
+    if (!GetSystemPowerStatus(&b)) return tr(L"Batterie");
+    std::wstring t = std::wstring(tr(L"Batterie")) + L" " + std::to_wstring(b.BatteryLifePercent) + L" %";
+    if (b.ACLineStatus == 1) return t + L", " + tr(L"branchée");
+    if (b.BatteryLifeTime != (DWORD)-1) { wchar_t d[32]; wsprintfW(d, L", %d h %02d", (int)(b.BatteryLifeTime / 3600), (int)(b.BatteryLifeTime / 60 % 60)); t += d; }
+    return t;
+}
+static void peindreOndes(Dock& d, Image& im, bool joue) {  // quatre barres qui ondulent tant que la musique joue
+    float e = d.ech, x = (float)d.ondes.left, bas = (d.ondes.top + d.ondes.bottom) / 2.f + 6 * e;
+    double t = GetTickCount64() / 1000.;
+    for (int i = 0; i < 4; i++) {
+        float h = joue && !g_eco ? (float)(3 + 11 * std::fabs(std::sin(t * (2.1 + i * .7) + i * 1.9) * std::sin(t * (1.3 + i * .31) + i))) : 3;
+        pave(im, x + i * 5 * e, bas - h * e, 3 * e, h * e, 1.5f * e, reg.survol, .85f);
+    }
+}
+static void bougerOndes(Dock& d) {  // ne touche qu'à ce petit rectangle, sans redessiner la barre
+    RECT z = d.ondes;
+    auto mu = musique();
+    if (d.plein || d.sortie.x > 0 || d.sale || !d.surface || !*d.surface || z.left >= z.right || z.left < 0 || z.right > d.im.l || z.bottom > d.im.h || d.surface->l != d.im.l || g_pMusique.x < 1) return;
+    for (auto& p : d.pil) if (p.g == MORCEAU && p.lp) {
+        int ox = p.xp - d.m, oy = d.im.h - d.bas - d.H - d.m - p.hp, t0, t1;
+        bool trou = trouDe(d, t0, t1);
+        for (int y = z.top; y < z.bottom; y++) for (int x = z.left; x < z.right; x++) d.im.en(x, y) = trou && x >= t0 && x < t1 ? 0x01000000 : p.plaque.lire(x - ox, y - oy);
+        peindreOndes(d, d.im, mu->joue);
+        for (int y = z.top; y < z.bottom; y++) memcpy(d.surface->bits + (size_t)y * d.im.l + z.left, &d.im.en(z.left, y), (size_t)(z.right - z.left) * 4);
+        GdiFlush();
+        POINT s{}, ou{d.r.left, d.r.top};
+        SIZE t{d.im.l, d.im.h};
+        BLENDFUNCTION f{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        UPDATELAYEREDWINDOWINFO u{sizeof u, nullptr, &ou, &t, d.surface->dc, &s, 0, &f, ULW_ALPHA, &z};
+        UpdateLayeredWindowIndirect(d.w, &u);
+    }
+}
+static void bomber(Dock& d) {  // le dessus de la barre suit la hauteur des icônes agrandies
+    d.bosse.clear();
+    float haut = 0, centre = 0, poids = 0;
+    for (auto& q : d.el) if (q.g <= CORBEILLE) { float g = std::max(0.f, q.l - d.ic), w = g * g * g; haut = std::max(haut, g); centre += w * (q.x + q.l / 2); poids += w; }
+    if (haut < .3f || poids <= 0) return;
+    centre /= poids;
+    for (auto& p : d.pil) if (p.g == APP) {
+        float R = d.ic * 2.7f + haut;
+        d.bosse.resize((size_t)std::max(1.f, p.l + .5f));
+        for (size_t i = 0; i < d.bosse.size(); i++) {
+            float t = std::fabs((int)(p.x + .5f) + i + .5f - centre) / R, bout = std::min(1.f, std::min(i + .5f, d.bosse.size() - i - .5f) / (d.ic * .45f));
+            d.bosse[i] = t < 1 ? haut * .5f * (1 + std::cos(t * 3.14159f)) * std::sqrt(bout) : 0;
+        }
+    }
+}
+static Forme formePil(Dock& d, const Pil& p) {
+    Forme f;
+    f.x = (float)(d.r.left + (int)(p.x + .5f)); f.y = (float)(d.r.bottom - d.bas - d.H); f.l = (float)(int)(p.l + .5f); f.h = (float)d.H;
+    f.r = std::min(reg.arrondi * d.ech, std::min(f.l, f.h) / 2);
+    f.teinte = p.perso ? p.teinte : pal.teinte;
+    f.op = p.perso ? .80f : d.teinte;
+    if (p.g == APP && !d.bosse.empty()) f.bosse = &d.bosse;
+    return f;
+}
 static void composerDock(Dock& d, Image& im) {
     im.taille(d.r.right - d.r.left, d.r.bottom - d.r.top);
     float e = d.ech, esp = val(L"dock.espace") * e;
@@ -516,22 +595,39 @@ static void composerDock(Dock& d, Image& im) {
     if (d.appui >= (int)d.el.size()) d.appui = -1;
     if (d.lueur.size() != d.el.size()) { d.lueur.assign(d.el.size(), 0); if (d.survol >= 0) d.lueur[d.survol] = 1; }
     int y0 = im.h - d.bas - d.H;
-    float mil = y0 + d.H / 2.f;
+    float mil = y0 + d.H / 2.f - (tuiles() ? e : 0);
+    bomber(d);
     for (size_t i = 0; i < d.pil.size(); i++) {
         Pil& p = d.pil[i];
-        int l = (int)(p.l + .5f), x = (int)(p.x + .5f);
-        Palette q = pal;
-        if (p.perso) { q.teinte = p.teinte; q.opacite = .82f; q.clair = false; q.texte = BLANC; q.trait = BLANC; q.cible = .5f; }
-        bool garde = i < anc.size() && anc[i].lp == l && anc[i].xp == x && anc[i].perso == p.perso;
-        if (garde) p.plaque = std::move(anc[i].plaque);
-        else {
-            if (i < anc.size()) p.plaque = std::move(anc[i].plaque);  // on réutilise sa mémoire
-            verre(d.fond, p.plaque, d.m, l, d.H, e, reg, q, true, d.r.left + x - d.m - d.fx, 0, p.perso ? q.opacite : d.teinte);
+        int l = (int)(p.l + .5f), x = (int)(p.x + .5f), h = p.g == APP && !d.bosse.empty() ? (int)std::ceil(*std::max_element(d.bosse.begin(), d.bosse.end())) + 1 : 0;
+        bool garde = !h && i < anc.size() && !anc[i].hp && anc[i].lp == l && anc[i].xp == x && anc[i].g == p.g;
+        if (i < anc.size()) p.plaque = std::move(anc[i].plaque);  // on réutilise au moins sa mémoire
+        int ox = d.r.left + x - d.m, oy = d.r.top + y0 - d.m - h;
+        if (!garde) {
+            Forme f = formePil(d, p);
+            p.plaque.taille(l + 2 * d.m, d.H + 2 * d.m + h);
+            peindreVerre(p.plaque, ox, oy, {&d.fond, d.fx, d.fy}, &f, 1, 0, e, reg);
         }
         p.lp = l;
         p.xp = x;
-        collerDirect(im, p.plaque, x - d.m, y0 - d.m);
+        p.hp = h;
+        // Sous un panneau ouvert, c'est lui qui peint le verre. On y laisse un voile invisible pour que la souris reste sur la barre.
+        int t0, t1;
+        if (!trouDe(d, t0, t1)) { collerDirect(im, p.plaque, x - d.m, y0 - d.m - h); continue; }
+        for (int j = std::max(0, y0 - d.m - h); j < std::min(im.h, y0 - d.m - h + p.plaque.h); j++) {
+            const uint32_t* s = &p.plaque.p[(size_t)(j - y0 + d.m + h) * p.plaque.l];
+            uint32_t* o = &im.p[(size_t)j * im.l];
+            for (int i = std::max(0, x - d.m); i < std::min(im.l, x - d.m + p.plaque.l); i++) {
+                if (i < t0 || i >= t1) { if (s[i - x + d.m]) o[i] = poser(o[i], s[i - x + d.m]); }
+                else if (!o[i] && s[i - x + d.m] >> 24 == 255) o[i] = 0x01000000;
+            }
+        }
     }
+    uint64_t em = 14695981039346656037ull;
+    auto mel = [&](uint64_t v) { em = (em ^ v) * 1099511628211ull; };
+    for (auto& p : d.pil) { mel((uint64_t)(p.xp + 9999)); mel((uint64_t)p.lp); mel((uint64_t)p.hp); }
+    for (size_t i = 0; i < d.bosse.size(); i += 16) mel((uint64_t)(d.bosse[i] * 8));
+    if (em != d.forme) { d.forme = em; verrePerime(d); }
     auto mu = musique();
     std::wstring ind = lireValeur(L"dock.indicateur");
     size_t nb = d.el.size(), tenue = d.glisse && d.appui >= 0 ? (size_t)d.appui : nb;  // l'icône tenue passe par-dessus les autres
@@ -542,34 +638,42 @@ static void composerDock(Dock& d, Image& im) {
         COLORREF tx = pal.texte;
         RECT r{(LONG)q.x, y0, (LONG)(q.x + q.l), y0 + d.H};
         float base = mil + d.ic / 2, haut = base - q.l;
-        auto fondSurvol = [&](float g) { pave(im, q.x - g, y0 + 6 * e, q.l + 2 * g, d.H - 12 * e, 9 * e, pal.trait, .13f * sv); };
+        auto fondSurvol = [&](float g) { pave(im, q.x - g, y0 + 8 * e, q.l + 2 * g, d.H - 16 * e, 14 * e, pal.trait, .12f * sv, .10f * sv, e); };
         switch (q.g) {
             case APP: {
                 App& a = apps[q.app];
                 haut -= std::fabs(std::sin(a.saut * 3.14159f)) * 14 * e;
                 bool av = std::find(a.fen.begin(), a.fen.end(), g_avant) != a.fen.end();
-                float p = std::clamp(a.place.x, 0.f, 1.f), f = std::max(av ? .16f : 0.f, .10f * sv * (1 - std::min(1.f, d.zoom.x * 3))) * p;
-                pave(im, q.x - esp / 2 * p, y0 + 4 * e, q.l + esp * p, d.H - 8 * e, 10 * e, pal.trait, f, av ? .12f * p : 0, e);
+                float p = std::clamp(a.place.x, 0.f, 1.f), taille = tuiles() ? .74f : 1, dedans = q.l * taille, bord = (q.l - dedans) / 2;
+                if (taille < 1) tuile(im, q.x, haut, q.l, 1 + (av ? .55f : 0) + .35f * sv, e, pal, p);
+                else pave(im, q.x - esp / 2 * p, y0 + 4 * e, q.l + esp * p, d.H - 8 * e, 10 * e, pal.trait, std::max(av ? .16f : 0.f, .10f * sv * (1 - std::min(1.f, d.zoom.x * 3))) * p, av ? .12f * p : 0, e);
                 const Image& ic = q.l > d.ic + .6f && a.grande.l ? a.grande : a.nette;
-                if (ic.l) collerLisse(im, ic, q.x, haut, q.l, ((int)i == d.appui && !d.glisse ? .7f : 1) * p * a.vue);
+                if (ic.l) collerLisse(im, ic, q.x + bord, haut + bord, dedans, ((int)i == d.appui && !d.glisse ? .7f : 1) * p * a.vue);
                 else if (a.sansIcone) { pave(im, q.x, haut, q.l, q.l, q.l * .24f, RGB(90, 98, 118), p, .2f * p, e); ecrireImage(im, a.nom.substr(0, 1), {(LONG)q.x, (LONG)haut, (LONG)q.x + (LONG)q.l, (LONG)haut + (LONG)q.l}, d.gras, BLANC, DT_CENTER, p); }
                 int n = std::min<int>(3, (int)a.fen.size());
                 if (n && ind != L"aucun") {
                     COLORREF c = a.alerte ? RGB(255, 160, 60) : av ? reg.survol : pal.trait;
-                    float cx = q.x + q.l / 2, by = y0 + d.H - 5.5f * e;
+                    float cx = q.x + q.l / 2, by = y0 + d.H - (tuiles() ? 6.2f : 5.5f) * e;
+                    if (tuiles() && ind == L"points") {  // un point par appli ouverte, une pastille pour celle qui est devant
+                        float w = av ? 13 * e : 4 * e;
+                        pave(im, cx - w / 2, by - .5f * e, w, 4 * e, 2 * e, a.alerte ? c : pal.trait, (av || a.alerte ? .98f : .85f) * p);
+                        break;
+                    }
                     if (ind == L"traits") pave(im, cx - (av ? 9 : 5) * e, by, (av ? 18 : 10) * e, 3 * e, 1.5f * e, c, (av || a.alerte ? 1 : .6f) * p);
                     else for (int t = 0; t < n; t++) pave(im, cx + (t - (n - 1) / 2.f) * 6 * e - 2 * e, by - .5f * e, 4 * e, 4 * e, 2 * e, c, (av || a.alerte ? 1 : .65f) * p);
                 }
                 break;
             }
             case DEMARRER: {
-                pave(im, q.x, haut, q.l, q.l, q.l * .25f, pal.trait, .13f + .09f * sv, .16f, e);
+                if (tuiles()) tuile(im, q.x, haut, q.l, .8f + .35f * sv, e, pal); else pave(im, q.x, haut, q.l, q.l, q.l * .25f, pal.trait, .13f + .09f * sv, .16f, e);
                 float t = q.l * .115f;
                 for (int b = 0; b < 3; b++) for (int a = 0; a < 3; a++) pave(im, q.x + q.l * (.27f + a * .23f) - t / 2, haut + q.l * (.27f + b * .23f) - t / 2, t, t, t * .35f, tx, .95f);
                 break;
             }
             case CORBEILLE: {
-                if (g_corbeille.l) collerLisse(im, g_corbeille, q.x, haut, q.l);
+                float bord = tuiles() ? q.l * .13f : 0;
+                if (bord > 0) tuile(im, q.x, haut, q.l, 1 + .35f * sv, e, pal);
+                if (g_corbeille.l) collerLisse(im, g_corbeille, q.x + bord, haut + bord, q.l - 2 * bord);
                 else { pave(im, q.x + q.l * .24f, haut + q.l * .3f, q.l * .52f, q.l * .58f, 5 * e, tx, .8f); pave(im, q.x + q.l * .16f, haut + q.l * .17f, q.l * .68f, q.l * .08f, 2 * e, tx, .8f); }
                 break;
             }
@@ -595,7 +699,7 @@ static void composerDock(Dock& d, Image& im) {
                 float x = q.x + 8 * e;
                 bool net = g_reseau, fil = g_cable;
                 if (d.sym) {
-                    ecrireImage(im, !net ? L"\xEB55" : fil ? L"\xE774" : L"\xE701", {(LONG)x, y0, (LONG)(x + 18 * e), y0 + d.H}, d.sym, tx, DT_CENTER);
+                    ecrireImage(im, !net ? L"\xEB55" : fil ? L"\xE839" : L"\xE701", {(LONG)x, y0, (LONG)(x + 18 * e), y0 + d.H}, d.sym, tx, DT_CENTER);
                     ecrireImage(im, g_volume < 0 || g_muet || g_volume == 0 ? L"\xE74F" : g_volume < .34f ? L"\xE993" : g_volume < .67f ? L"\xE994" : L"\xE995", {(LONG)(x + 21 * e), y0, (LONG)(x + 39 * e), y0 + d.H}, d.sym, tx, DT_CENTER);
                 } else {  // sans la police d'icônes de Windows
                     for (int b = 0; b < 3; b++) pave(im, x + (2 + b * 5) * e, mil + (5 - 4 * (b + 1)) * e, 3 * e, 4 * (b + 1) * e, e, tx, net ? .95f : .3f);
@@ -603,14 +707,18 @@ static void composerDock(Dock& d, Image& im) {
                     triangle(im, x + 28 * e, mil, 6 * e, -1, tx);
                     if (!g_muet && g_volume > 0) pave(im, x + 34 * e, mil - 4 * e, 2 * e, 8 * e, e, tx, .8f);
                 }
+                break;
+            }
+            case BATTERIE: {
+                fondSurvol(0);
                 SYSTEM_POWER_STATUS b;
-                if (q.l > 60 * e && GetSystemPowerStatus(&b)) {
-                    float bx = x + 45 * e, p = b.BatteryLifePercent / 100.f;
-                    pave(im, bx, mil - 6 * e, 23 * e, 12 * e, 3.5f * e, tx, .28f);
-                    pave(im, bx + 24 * e, mil - 2 * e, 2 * e, 4 * e, e, tx, .5f);
-                    pave(im, bx + 2 * e, mil - 4 * e, std::max(2.f, 19 * e * p), 8 * e, 2 * e, b.ACLineStatus == 1 ? RGB(60, 200, 100) : p <= .2f ? RGB(240, 90, 80) : tx, 1);
-                    ecrireImage(im, std::to_wstring(b.BatteryLifePercent), {(LONG)(bx + 29 * e), y0, (LONG)(q.x + q.l), y0 + d.H}, d.petit, tx);
-                }
+                if (!GetSystemPowerStatus(&b)) break;
+                float bx = q.x + 7 * e, p = std::min<int>(b.BatteryLifePercent, 100) / 100.f;
+                COLORREF c = b.ACLineStatus == 1 ? RGB(64, 200, 104) : p <= .2f ? RGB(240, 90, 80) : p <= .4f ? RGB(250, 190, 70) : tx;
+                pave(im, bx, mil - 6.5f * e, 25 * e, 13 * e, 4.2f * e, tx, .16f, .34f, e);
+                pave(im, bx + 26 * e, mil - 2.2f * e, 2 * e, 4.4f * e, e, tx, .5f);
+                pave(im, bx + 2 * e, mil - 4.5f * e, std::max(3 * e, 21 * e * p), 9 * e, 2.6f * e, c, 1);
+                ecrireImage(im, std::to_wstring(b.BatteryLifePercent), {(LONG)(bx + 32 * e), y0, (LONG)(q.x + q.l), (LONG)(2 * mil - y0)}, d.gras, tx);
                 break;
             }
             case HORLOGE: {
@@ -620,7 +728,21 @@ static void composerDock(Dock& d, Image& im) {
                 if (dt) ecrireImage(im, date(), {r.left, (LONG)mil, r.right, (LONG)(mil + 16 * e)}, d.petit, pal.grise, DT_CENTER);
                 break;
             }
-            case POCHETTE: collerLisse(im, mu->pochette, q.x, mil - q.l / 2, q.l, 1, 8 * e); break;
+            case POCHETTE: {
+                collerLisse(im, mu->pochette, q.x, mil - q.l / 2, q.l, 1, q.l * .27f);
+                std::wstring s = minuscules(mu->source);
+                for (auto& a : apps) if (a.nette.l && !a.exe.empty() && s.find(minuscules(nomFichier(a.exe))) != std::wstring::npos) {  // d'où vient la musique
+                    float c = q.l * .46f, bx = q.x + q.l - c * .78f, by = mil + q.l / 2 - c * .80f;
+                    pave(im, bx - e, by - e, c + 2 * e, c + 2 * e, c / 2 + e, pal.teinte, .85f);
+                    collerLisse(im, a.nette, bx, by, c, 1, c / 2);
+                    break;
+                }
+                break;
+            }
+            case ONDES:
+                d.ondes = {(LONG)q.x, (LONG)(mil - 11 * e), (LONG)(q.x + q.l + e), (LONG)(mil + 12 * e)};
+                peindreOndes(d, im, mu->joue);
+                break;
             case MORCEAU:
                 ecrireImage(im, mu->titre, {r.left, (LONG)(mil - 17 * e), r.right, (LONG)(mil + e)}, d.gras, tx);
                 ecrireImage(im, mu->artiste, {r.left, (LONG)mil, r.right, (LONG)(mil + 16 * e)}, d.petit, pal.grise);
@@ -641,14 +763,16 @@ static void composerDock(Dock& d, Image& im) {
                 break;
             }
             case DISCORD: {
-                float c = d.ic * .62f;
+                float c = d.ic * .62f, px = q.x + 5 * e;
                 const Image* ic = nullptr;
-                for (auto& a : apps) if (minuscules(nomFichier(a.exe)).rfind(L"discord", 0) == 0 && a.nette.l) ic = &a.nette;
-                if (ic) collerLisse(im, *ic, q.x, mil - c / 2, c);
-                else pave(im, q.x, mil - c / 2, c, c, c / 2, RGB(70, 220, 130), 1);
-                LONG x = (LONG)(q.x + c + 9 * e);
-                ecrireImage(im, tr(L"Discord"), {x, (LONG)(mil - 17 * e), r.right, (LONG)(mil + e)}, d.gras, BLANC);
-                ecrireImage(im, dureeAppel(), {x, (LONG)mil, r.right, (LONG)(mil + 16 * e)}, d.petit, RGB(200, 235, 215));
+                for (auto& a : apps) if (nomFichier(a.famille).rfind(L"discord", 0) == 0 && a.nette.l) ic = &a.nette;
+                pave(im, px - 4 * e, mil - 8 * e, 16 * e, 16 * e, 8 * e, RGB(110, 255, 160), .16f);
+                pave(im, px, mil - 4 * e, 8 * e, 8 * e, 4 * e, RGB(110, 255, 160), 1);
+                if (ic) collerLisse(im, *ic, q.x + 19 * e, mil - c / 2, c);
+                else pave(im, q.x + 19 * e, mil - c / 2, c, c, c / 2, RGB(88, 101, 242), 1);
+                LONG x = (LONG)(q.x + 19 * e + c + 10 * e);
+                ecrireImage(im, tr(L"Discord"), {x, (LONG)(mil - 18 * e), r.right, (LONG)(mil + e)}, d.gras, BLANC);
+                ecrireImage(im, dureeAppel(), {x, (LONG)mil, r.right, (LONG)(mil + 17 * e)}, d.petit, RGB(214, 240, 224));
                 break;
             }
         }
@@ -663,14 +787,15 @@ static void composerDock(Dock& d, Image& im) {
     if (d.survol >= 0) {
         El& q = d.el[d.survol];
         d.nomX = q.x + q.l / 2;
-        d.nomBas = std::min((float)y0, mil + d.ic / 2 - q.l);
+        d.nomBas = y0 - (d.bosse.empty() ? 0 : *std::max_element(d.bosse.begin(), d.bosse.end()));
         d.nom = q.g == APP ? (apps[q.app].fen.size() > 1 ? apps[q.app].nom + L" (" + std::to_wstring(apps[q.app].fen.size()) + L")" : apps[q.app].nom) : q.g == DEMARRER ? tr(L"Applications") : q.g == CORBEILLE ? tr(L"Corbeille") :
-            q.g == ICONE ? (q.app < (int)icones.size() ? icones[q.app].nom : L"") : q.g == WINDOWS ? (iconesEnVolet() ? tr(L"Icônes cachées") : tr(L"Barre de Windows, 10 s")) : q.g == BUREAU ? tr(L"Afficher le bureau") : q.g == SYSTEME ? (g_volume < 0 ? tr(L"Centre de contrôle") : tr(L"Volume ") + std::to_wstring((int)(g_volume * 100 + .5f)) + L" %") : L"";
+            q.g == ICONE ? (q.app < (int)icones.size() ? icones[q.app].nom : L"") : q.g == WINDOWS ? (iconesEnVolet() ? tr(L"Applis en arrière-plan") : tr(L"Barre de Windows, 10 s")) : q.g == BUREAU ? tr(L"Afficher le bureau") : q.g == BATTERIE ? etatBatterie() : q.g == SYSTEME ? (g_volume < 0 ? tr(L"Centre de contrôle") : tr(L"Volume ") + std::to_wstring((int)(g_volume * 100 + .5f)) + L" %") : L"";
     }
     if (d.nomA > .004f && !d.nom.empty()) {
         float l = std::min(280 * e, largeurTexte(d.nom, d.petit) + 20 * e), h = 25 * e, x = std::clamp(d.nomX - l / 2, 2.f, std::max(2.f, im.l - l - 2)), y = d.nomBas - h - (4 + 4 * d.nomA) * e;
         pave(im, x, y, l, h, 9 * e, pal.clair ? RGB(250, 251, 253) : RGB(26, 28, 36), .94f * d.nomA, .22f * d.nomA, e);
         LONG tx = (LONG)(x + 8 * e), ty = (LONG)y;
+        d.nomR = {(LONG)x, (LONG)y, (LONG)(x + l), (LONG)(y + h)};
         ecrireImage(im, d.nom, {tx, ty, tx + (LONG)(l - 16 * e), ty + (LONG)h}, d.petit, pal.texte, DT_CENTER, d.nomA);
     }
 }
@@ -696,6 +821,24 @@ static void afficher(Dock& d) {
 static void toutAfficher() { for (Dock* d : docks) rafraichir(*d); }
 static void animer(Dock&) { demanderImages(); }
 
+// Windows garde la place d'une barre dont le programme s'est arrêté brutalement : on note les nôtres pour pouvoir la rendre
+static void noterZones() {
+    std::wstring s;
+    for (Dock* d : docks) if (d->reserve) s += std::to_wstring((ULONG_PTR)d->w) + L" ";
+    ecrireValeur(L"dock.zones", s.empty() ? L"-" : s);
+}
+static void rendreZones() {  // celles d'un lancement précédent
+    std::wstring s = lireRegistre(L"dock.zones");
+    for (const wchar_t* p = s.c_str(); *p; p++) {
+        if (*p < L'0' || *p > L'9') continue;
+        wchar_t* fin;
+        APPBARDATA a{};
+        a.cbSize = sizeof a;
+        a.hWnd = (HWND)(ULONG_PTR)wcstoull(p, &fin, 10);
+        if (!IsWindow(a.hWnd)) SHAppBarMessage(ABM_REMOVE, &a);
+        p = fin - 1;
+    }
+}
 static void placer(Dock& d, bool refaireFond) {  // taille, position, zone réservée
     MONITORINFO mi{};
     mi.cbSize = sizeof mi;
@@ -713,7 +856,7 @@ static void placer(Dock& d, bool refaireFond) {  // taille, position, zone rése
     int L = d.mon.right - d.mon.left;
     d.r = {0, 0, L, 10};
     while (d.ic > 18 * d.ech && largeurRepos(d) > L - 2 * d.m) d.ic -= 2;  // trop d'icônes : on réduit
-    d.H = (int)(d.ic + 18 * d.ech);
+    d.H = (int)(d.ic + 20 * d.ech);
     int marge = (int)(std::clamp(val(L"dock.marge"), 0, 40) * d.ech), zoom = (int)(d.ic * zoomR() / 100.f);
     // Largeur arrondie avec de la marge : ouvrir une fenêtre ne force pas à relire le fond d'écran
     int pas = (int)(d.ic * 6), larg = std::min(L, ((int)(largeurRepos(d) + 2 * d.m + zoom * 3.4f + 24 * d.ech) + pas - 1) / pas * pas);
@@ -724,7 +867,7 @@ static void placer(Dock& d, bool refaireFond) {  // taille, position, zone rése
     a.cbSize = sizeof a;
     a.hWnd = d.w;
     a.uCallbackMessage = WM_ZONE;
-    if (!d.reserve) { SHAppBarMessage(ABM_NEW, &a); d.reserve = true; }
+    if (!d.reserve) { SHAppBarMessage(ABM_NEW, &a); d.reserve = true; noterZones(); }
     a.uEdge = ABE_BOTTOM;
     int zr = veut ? d.H + marge * 2 : 0;
     if (zr == d.zone) basY = zr || cache ? d.basZone : basY;
@@ -760,18 +903,34 @@ static void placer(Dock& d, bool refaireFond) {  // taille, position, zone rése
     }
     bool rien = !d.fond.l;
     chargerFond(d, refaireFond);
-    d.teinte = d.fond.l ? teinteLisible(d.fond, {d.r.left - d.fx, d.m, d.r.right - d.fx, d.m + d.H}, pal) : -1;
+    d.teinte = d.fond.l ? forceTeinte(d) : -1;
     chargerIcones(d);
     if (rien && !d.fond.l) d.sortie.poser(1);  // première apparition : elle monte du bas de l'écran
     SetWindowPos(d.bord, HWND_TOPMOST, d.mon.left, d.mon.bottom - 2, L, 2, SWP_NOACTIVATE | (auto_ ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
     if (!auto_) d.voulueCachee = false;
+    if (auto_ && !d.seCache) SetTimer(d.bord, 1, 1800, nullptr);  // elle se montre un instant, puis se cache
+    d.seCache = auto_;
     if (!actifB(L"dock.direct")) KillTimer(d.w, 2);
+    rythmerOndes(d);
     disposer(d, d.zoom.x, d.el, d.pil);  // la liste des applis a pu changer : un clic ne doit jamais viser l'ancienne
     if (d.survol >= (int)d.el.size()) d.survol = -1;
     if (d.appui >= (int)d.el.size()) d.appui = -1;
     if (d.survol >= 0) d.saisie = true;  // la souris n'est peut-être plus sur le même élément
     rafraichir(d);
     SetWindowPos(d.w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | (d.plein ? SWP_HIDEWINDOW : SWP_SHOWWINDOW));
+}
+static void revoirZone(Dock& d) {  // une autre barre est arrivée ou partie
+    if (d.zone <= 0) return;
+    APPBARDATA a{};
+    a.cbSize = sizeof a;
+    a.hWnd = d.w;
+    a.uEdge = ABE_BOTTOM;
+    a.rc = d.mon;
+    a.rc.top = a.rc.bottom - d.zone;
+    SHAppBarMessage(ABM_QUERYPOS, &a);
+    if (a.rc.bottom == d.basZone) return;
+    d.zone = -1;
+    placer(d, false);
 }
 static void toutPlacer(bool fond = false) { reg = lireReglages(); pal = palette(reg); for (Dock* d : docks) placer(*d, fond); }
 
@@ -901,27 +1060,25 @@ static void menuDock(Dock& d, int i) {
 static void clic(Dock& d, int i) {
     if (i < 0 || i >= (int)d.el.size()) return;
     El q = d.el[i];
-    if (q.g != DEMARRER && q.g != SYSTEME && q.g != WINDOWS) fermerVolet();
+    bool panneau = q.g == DEMARRER || q.g == SYSTEME || q.g == WINDOWS || q.g == HORLOGE || q.g == POCHETTE || q.g == MORCEAU || q.g == ONDES || q.g == DISCORD;
+    if (!panneau) fermerVolet();
     fermerApercus();
     switch (q.g) {
         case APP: clicApp(apps[q.app]); break;
-        case DEMARRER: if (lireValeur(L"dock.demarrer") == L"windows") toucheWindows(0); else ouvrirVolet(1, d, q.x + q.l / 2); break;
-        case SYSTEME: ouvrirVolet(2, d, q.x + q.l / 2); break;
-        case HORLOGE: toucheWindows('N'); break;
+        case DEMARRER: if (lireValeur(L"dock.demarrer") == L"windows") toucheWindows(0); else ouvrirVolet(1, d, q); break;
+        case SYSTEME: ouvrirVolet(2, d, q); break;
+        case BATTERIE: lancer(L"ms-settings:batterysaver"); break;
+        case HORLOGE: ouvrirVolet(5, d, q); break;
         case BUREAU: toucheWindows('D'); break;
         case CORBEILLE: lancer(L"explorer.exe", L"shell:RecycleBinFolder"); break;
         case ICONE: clicIcone(q.app, WM_LBUTTONUP); break;
-        case WINDOWS: if (iconesEnVolet()) { ouvrirVolet(3, d, q.x + q.l / 2); break; }
+        case WINDOWS: if (iconesEnVolet()) { ouvrirVolet(3, d, q); break; }
             g_montrerWindows = GetTickCount64() + 10000; barreWindows(true); for (Dock* k : docks) { k->voulueCachee = true; animer(*k); } break;
         case PREC: commanderMusique(M_PRECEDENT); break;
         case LECTURE: commanderMusique(M_LECTURE); break;
         case SUIV: commanderMusique(M_SUIVANT); break;
-        case POCHETTE: case MORCEAU: {
-            std::wstring s = minuscules(musique()->source);
-            for (auto& a : apps) if (!a.fen.empty() && (minuscules(a.aumid) == s || s.find(minuscules(nomFichier(a.exe))) != std::wstring::npos)) { activer(a.fen[0]); break; }
-            break;
-        }
-        case DISCORD: for (auto& a : apps) if (!a.fen.empty() && minuscules(nomFichier(a.exe)).rfind(L"discord", 0) == 0) { activer(a.fen[0]); break; } break;
+        case POCHETTE: case MORCEAU: case ONDES: ouvrirVolet(4, d, q); break;
+        case DISCORD: ouvrirVolet(6, d, q); break;
         default: break;
     }
 }
@@ -936,11 +1093,11 @@ static std::vector<ElementAcces> accesDock(Dock& d) {  // pour les lecteurs d'é
     Dock* p = &d;
     for (size_t i = 0; i < d.el.size(); i++) {
         El& q = d.el[i];
-        if (q.g == TRAIT || q.g == POCHETTE) continue;
+        if (q.g == TRAIT || q.g == POCHETTE || q.g == ONDES) continue;
         ElementAcces e;
         auto m = musique();
         e.nom = q.g == APP ? apps[q.app].nom : q.g == ICONE ? (q.app < (int)icones.size() ? icones[q.app].nom : L"") : q.g == DEMARRER ? tr(L"Applications") : q.g == CORBEILLE ? tr(L"Corbeille") : q.g == BUREAU ? tr(L"Afficher le bureau") :
-            q.g == WINDOWS ? tr(L"Icônes cachées") : q.g == SYSTEME ? tr(L"Centre de contrôle") : q.g == HORLOGE ? heure() + L" " + date() : q.g == MORCEAU ? m->titre + L", " + m->artiste : q.g == PREC ? tr(L"Morceau précédent") : q.g == LECTURE ? tr(L"Lecture ou pause") :
+            q.g == WINDOWS ? (iconesEnVolet() ? tr(L"Applis en arrière-plan") : tr(L"Barre de Windows, 10 s")) : q.g == BATTERIE ? etatBatterie() : q.g == SYSTEME ? tr(L"Centre de contrôle") : q.g == HORLOGE ? heure() + L" " + date() : q.g == MORCEAU ? m->titre + L", " + m->artiste : q.g == PREC ? tr(L"Morceau précédent") : q.g == LECTURE ? tr(L"Lecture ou pause") :
             q.g == SUIV ? tr(L"Morceau suivant") : std::wstring(tr(L"Appel Discord")) + L" " + dureeAppel();
         if (q.g == APP && !apps[q.app].fen.empty()) e.valeur = std::to_wstring(apps[q.app].fen.size());
         if (q.g == APP && std::find(apps[q.app].fen.begin(), apps[q.app].fen.end(), g_avant) != apps[q.app].fen.end()) e.etat = STATE_SYSTEM_PRESSED;
@@ -950,6 +1107,10 @@ static std::vector<ElementAcces> accesDock(Dock& d) {  // pour les lecteurs d'é
         r.push_back(e);
     }
     return r;
+}
+static void rythmerOndes(Dock& d) {  // le minuteur ne tourne que si les barres bougent vraiment
+    bool oui = !g_eco && !d.plein && musique()->joue && actifB(L"dock.musique") && !actifB(L"dock.musiqueBoutons");
+    if (oui) SetTimer(d.w, 5, 80, nullptr); else KillTimer(d.w, 5);
 }
 static void changerSurvol(Dock& d, int i) {
     d.survol = i;
@@ -992,6 +1153,7 @@ static void verifierPleinEcran() {
         SetWindowPos(d->w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         rafraichir(*d);
         if (actifB(L"dock.direct")) SetTimer(d->w, 2, 100, nullptr);
+        rythmerOndes(*d);
     }
 }
 static LRESULT CALLBACK procDock(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -1054,10 +1216,13 @@ static LRESULT CALLBACK procDock(HWND h, UINT m, WPARAM w, LPARAM l) {
             KillTimer(h, w);
             if (w == 2 && !d.plein && d.sortie.x < 1 && actifB(L"dock.direct")) chargerFond(d);
             if (w == 3) demanderImages();
+            if (w == 5) { bougerOndes(d); rythmerOndes(d); }
+            if (w == 6) revoirZone(d);
             if (w == 4 && d.survol >= 0 && d.survol < (int)d.el.size() && d.el[d.survol].g == APP && !apps[d.el[d.survol].app].fen.empty() && !voletOuvert() && !fenetreApercus() && !g_menuOuvert && d.appui < 0) ouvrirApercus(d, d.el[d.survol]);
             return 0;
         case WM_ZONE:
             if (w == ABN_FULLSCREENAPP) verifierPleinEcran();
+            if (w == ABN_POSCHANGED) SetTimer(h, 6, 300, nullptr);
             return 0;
     }
     return DefWindowProcW(h, m, w, l);
@@ -1081,539 +1246,7 @@ static LRESULT CALLBACK procBord(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-// ------------------------------------------- Volets : lanceur et centre de contrôle
-struct ZoneV { RECT r; std::function<void()> clic; std::function<void(float)> glisse; std::wstring nom; float v; };
-static std::wstring g_nomV;  // nom et valeur de la prochaine zone, pour les lecteurs d'écran
-static float g_valV = -1;
-static void nommer(const std::wstring& n, float v = -1) { g_nomV = n; g_valV = v; }
-struct Tuile { std::wstring nom, cible; Image ic; int etat = 0; };  // 0 : icône pas encore demandée, 1 : demandée, 2 : reçue
-static struct {
-    HWND w = nullptr, retour = nullptr;  // retour : fenêtre à remettre devant en fermant
-    int quoi = 0, l = 0, h = 0, m = 0, H = 0, choix = 0, total = 0, foc = -1, nSons = 0;  // H : hauteur maximale, h : hauteur du moment
-    int haut = 0;                 // où commence le panneau dans l'image
-    float ech = 1, x = 0, al = 1, dt = 0;
-    POINT pos{};
-    bool sale = false, bouge = false;
-    Ressort ouv, defil, pMusique, pLumiere, pSons;
-    float butDefil = 0;
-    Image fond, plaque, im;
-    Dib* surface = nullptr;
-    float teinte = -1;
-    int hPlaque = 0;
-    Reglages r;
-    std::map<std::wstring, float> lueur;
-    std::vector<ZoneV> z;
-    std::function<void(float)> glisse;
-    RECT rg{};
-    POINT cur{-1, -1};
-    std::wstring recherche;
-    std::vector<int> vues;
-    std::vector<SonAppli> sons;
-    HFONT titre = nullptr, gras = nullptr, normal = nullptr, petit = nullptr, sym = nullptr;
-    Dock* d = nullptr;
-    ULONGLONG ferme = 0;
-    int fermeQuoi = 0;
-} V;
-static std::vector<Tuile> g_applis;   // gardées d'une ouverture à l'autre ; les icônes sont rendues après une minute
-static bool g_applisPretes = false;
-struct Fantome { HWND w; POINT p; float x; std::shared_ptr<Dib> s; };  // panneau fermé, le temps de s'effacer
-static std::vector<Fantome> fantomes;
-static int voletOuvert() { return V.w ? V.quoi : 0; }
-
-static std::vector<Tuile> lireApplis() {  // dans le fil de travail
-    std::vector<Tuile> r;
-    Com<IShellItem> dossier;
-    Com<IEnumShellItems> en;
-    if (SUCCEEDED(SHCreateItemFromParsingName(L"shell:AppsFolder", nullptr, IIDP(dossier))) && dossier.p && SUCCEEDED(dossier->BindToHandler(nullptr, BHID_EnumItems, IIDP(en))) && en.p) {
-        Com<IShellItem> i;
-        while (en->Next(1, &i, nullptr) == S_OK) {
-            PWSTR n = nullptr, c = nullptr;
-            if (SUCCEEDED(i->GetDisplayName(SIGDN_NORMALDISPLAY, &n)) && SUCCEEDED(i->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &c))) r.push_back({n, std::wstring(L"shell:AppsFolder\\") + c, {}, 0});
-            CoTaskMemFree(n);
-            CoTaskMemFree(c);
-        }
-    }
-    if (r.empty()) {  // secours : raccourcis du menu Démarrer
-        std::function<void(const std::wstring&, int)> lire = [&](const std::wstring& d, int prof) {
-            WIN32_FIND_DATAW f;
-            HANDLE h = FindFirstFileW((d + L"\\*").c_str(), &f);
-            if (h == INVALID_HANDLE_VALUE) return;
-            do {
-                std::wstring n = f.cFileName;
-                if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (n[0] != L'.' && prof < 4) lire(d + L"\\" + n, prof + 1); }
-                else if (n.size() > 4 && minuscules(n.substr(n.size() - 4)) == L".lnk") r.push_back({n.substr(0, n.size() - 4), d + L"\\" + n, {}, 0});
-            } while (FindNextFileW(h, &f));
-            FindClose(h);
-        };
-        for (auto id : {&FOLDERID_Programs, &FOLDERID_CommonPrograms}) { PWSTR p = nullptr; if (SUCCEEDED(SHGetKnownFolderPath(*id, 0, nullptr, &p))) { lire(p, 0); CoTaskMemFree(p); } }
-    }
-    std::sort(r.begin(), r.end(), [](const Tuile& a, const Tuile& b) { return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, a.nom.c_str(), -1, b.nom.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN; });
-    return r;
-}
-static void filtrer();
-static void chargerApplis() {
-    static ULONGLONG quand;
-    if (quand && GetTickCount64() - quand < 5000) return;
-    quand = GetTickCount64();
-    enFond([] {
-        auto n = std::make_shared<std::vector<Tuile>>(lireApplis());
-        auDessin([n] {
-            bool pareil = g_applisPretes && n->size() == g_applis.size();
-            for (size_t i = 0; pareil && i < n->size(); i++) pareil = (*n)[i].cible == g_applis[i].cible && (*n)[i].nom == g_applis[i].nom;
-            g_applisPretes = true;
-            if (pareil) return;
-            std::map<std::wstring, Tuile*> la;
-            for (auto& t : g_applis) la[t.cible] = &t;
-            for (auto& t : *n) if (auto i = la.find(t.cible); i != la.end()) { t.ic = std::move(i->second->ic); t.etat = i->second->etat; }
-            g_applis = std::move(*n);
-            if (voletOuvert() == 1) { filtrer(); afficherVolet(); }
-        });
-    }, true);
-}
-static void demanderIcone(Tuile& t, int c) {
-    t.etat = 1;
-    std::wstring cible = t.cible;
-    enFond([cible, c] {
-        auto i = std::make_shared<Image>(iconeCoquille(cible, c));
-        App a;
-        if (!i->l && cible.rfind(L"shell:", 0) != 0 && lireRaccourci(cible, a)) *i = iconeFichier(a.exe, c);
-        auDessin([cible, i] {
-            for (auto& t : g_applis) if (t.cible == cible && t.etat == 1) { t.ic = std::move(*i); t.etat = 2; break; }
-            afficherVolet();
-        });
-    }, true);
-}
-static void oublierIcones() {
-    if (voletOuvert() == 1 || !V.ferme || GetTickCount64() - V.ferme < 60000) return;
-    V.ferme = 0;
-    for (auto& t : g_applis) { t.ic = Image(); t.etat = 0; }
-}
-static void chargerSons() {
-    enFond([] {
-        auto n = std::make_shared<std::vector<SonAppli>>(sonsParAppli());
-        auDessin([n] { if (voletOuvert() == 2 && !V.glisse && !n->empty()) { V.sons = std::move(*n); afficherVolet(); } });
-    }, true);
-}
-static void preparerVolet(int quoi) { if (quoi == 1) chargerApplis(); }  // la souris approche du bouton : on prend de l'avance
-static void filtrer() {
-    V.vues.clear();
-    std::wstring q = minuscules(V.recherche);
-    for (int passe = 0; passe < 2; passe++)  // d'abord les noms qui commencent par la recherche
-        for (size_t i = 0; i < g_applis.size(); i++) {
-            size_t p = minuscules(g_applis[i].nom).find(q);
-            if (passe == 0 ? p == 0 : p != std::wstring::npos && p > 0) V.vues.push_back((int)i);
-        }
-    V.choix = 0;
-    V.butDefil = 0;
-    V.defil.poser(0);
-}
-static bool surV(const RECT& r) { return PtInRect(&r, V.cur); }
-static float lueurV(const RECT& r, const std::wstring& cle) {  // 0 à 1 : éclairage progressif au passage de la souris
-    float but = surV(r) && !V.glisse ? 1.f : 0.f;
-    auto i = V.lueur.find(cle);
-    if (i == V.lueur.end()) { if (but == 0) return 0; i = V.lueur.emplace(cle, 0.f).first; }
-    float& f = i->second;
-    f += (but - f) * (1 - std::exp(-V.dt / (but > f ? .035f : .09f)));
-    if (std::fabs(but - f) < .02f) f = but; else V.bouge = true;
-    float v = f;
-    if (v == 0) V.lueur.erase(i);
-    return v;
-}
-static void paveV(Image& im, float x, float y, float l, float h, float r, COLORREF c, float a, float li = 0) { pave(im, x, y, l, h, r, c, a * V.al, li * V.al, V.ech); }
-static void texteV(Image& im, const std::wstring& t, RECT r, HFONT f, COLORREF c, UINT o = DT_LEFT) { ecrireImage(im, t, r, f, c, o, V.al); }
-static void zoneV(RECT r, std::function<void()> f, std::function<void(float)> g = nullptr) { V.z.push_back({r, f, g, g_nomV, g_valV}); nommer(L""); }
-static void lancerChoix() { if (V.choix < (int)V.vues.size()) { std::wstring c = g_applis[V.vues[V.choix]].cible; fermerVolet(); lancer(c); } }
-static bool confirmer(const wchar_t* t) { return MessageBoxW(nullptr, t, L"WinShift", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND) == IDOK; }
-static void alimentation(Image& im, float x, float y, float larg, COLORREF tx) {
-    float e = V.ech, l = (larg - 3 * 8 * e) / 4;
-    const wchar_t *N[] = {tr(L"Verrouiller"), tr(L"Veille"), tr(L"Redémarrer"), tr(L"Éteindre")};
-    for (int i = 0; i < 4; i++) {
-        RECT r{(LONG)(x + i * (l + 8 * e)), (LONG)y, (LONG)(x + i * (l + 8 * e) + l), (LONG)(y + 34 * e)};
-        paveV(im, (float)r.left, (float)r.top, l, 34 * e, 11 * e, pal.trait, .10f + .10f * lueurV(r, N[i]), .10f);
-        ecrireImage(im, N[i], r, V.petit, tx, DT_CENTER);
-        nommer(N[i]);
-        zoneV(r, [i] {
-            fermerVolet();
-            if (i == 0) LockWorkStation();
-            if (i == 1) SetSuspendState(FALSE, FALSE, FALSE);
-            if (i == 2 && confirmer(tr(L"Redémarrer le PC maintenant ?\nEnregistrez votre travail avant."))) lancer(L"shutdown.exe", L"/r /t 0");
-            if (i == 3 && confirmer(tr(L"Éteindre le PC maintenant ?\nEnregistrez votre travail avant."))) lancer(L"shutdown.exe", L"/s /t 0");
-        });
-    }
-}
-static void reglerSon(const std::wstring& nom, float v) {  // un seul envoi à la fois, avec la dernière valeur
-    static CRITICAL_SECTION cs;
-    static std::map<std::wstring, float> voulus;
-    static bool pret;
-    if (!pret) { pret = true; InitializeCriticalSection(&cs); }
-    EnterCriticalSection(&cs);
-    bool attend = !voulus.empty();
-    voulus[nom] = v;
-    LeaveCriticalSection(&cs);
-    if (!attend) enFond([] {
-        EnterCriticalSection(&cs);
-        auto t = std::move(voulus);
-        voulus.clear();
-        LeaveCriticalSection(&cs);
-        for (auto& s : t) reglerSonAppli(s.first, s.second);
-    }, true);
-}
-static void curseur(Image& im, float x, float y, float l, float h, float v, COLORREF c, std::function<void(float)> f) {
-    paveV(im, x, y, l, h, h / 2, pal.trait, .16f);
-    if (v > 0) paveV(im, x, y, std::max(h, l * v), h, h / 2, c, .95f);
-    zoneV({(LONG)x, (LONG)(y - 4 * V.ech), (LONG)(x + l), (LONG)(y + h + 4 * V.ech)}, nullptr, f);
-}
-static void peindreLanceur(Image& im) {
-    float e = V.ech, x = V.m + 20 * e, y = V.haut + 18 * e, l = V.l - 40 * e;
-    COLORREF tx = pal.texte;
-    pave(im, x, y, l, 40 * e, 13 * e, pal.trait, .12f, .14f, e);
-    ecrireImage(im, V.recherche.empty() ? tr(L"Rechercher une appli") : V.recherche, {(LONG)(x + 16 * e), (LONG)y, (LONG)(x + l - 16 * e), (LONG)(y + 40 * e)}, V.normal, V.recherche.empty() ? pal.grise : tx);
-    if (!V.recherche.empty()) pave(im, x + 18 * e + std::min((float)largeurTexte(V.recherche, V.normal), l - 40 * e), y + 11 * e, 1.6f * e, 18 * e, e, reg.survol, 1);
-    y += 54 * e;
-    int col = 6, larg = (int)(l / col), haut = (int)(92 * e), vis = (int)(V.haut + V.h - 66 * e - y);
-    V.total = ((int)V.vues.size() + col - 1) / col * haut;
-    float max = (float)std::max(0, V.total - vis);
-    V.butDefil = std::clamp(V.butDefil, 0.f, max);
-    int defil = (int)(std::clamp(V.defil.x, 0.f, max) + .5f), haut0 = (int)y, bas0 = haut0 + vis;
-    // Les tuiles à moitié sorties débordent : on garde ce qu'il y a au-dessus et au-dessous pour le remettre ensuite
-    int a0 = std::max(0, haut0 - haut), b1 = std::min(im.h, bas0 + haut);
-    std::vector<uint32_t> dessus(&im.p[(size_t)a0 * im.l], &im.p[0] + (size_t)haut0 * im.l), dessous(&im.p[(size_t)bas0 * im.l], &im.p[0] + (size_t)b1 * im.l);
-    for (size_t k = 0; k < V.vues.size(); k++) {
-        int cx = (int)x + (int)(k % col) * larg, cy = (int)y + (int)(k / col) * haut - defil;
-        if (cy + haut <= haut0 || cy >= bas0) continue;
-
-        Tuile& t = g_applis[V.vues[k]];
-        RECT r{cx, std::max(cy, haut0), cx + larg, std::min(cy + haut, bas0)};
-        bool ch = (int)k == V.choix && !V.recherche.empty();
-        if (float s = lueurV(r, t.cible); s > 0 || ch) pave(im, cx + 3 * e, cy + 2 * e, larg - 6 * e, haut - 4 * e, 14 * e, ch ? reg.survol : pal.trait, ch ? .55f : .13f * s, ch ? .12f : .12f * s, e);
-        int c = (int)(42 * e);
-        if (!t.etat && V.ouv.x == 1) demanderIcone(t, c);  // une fois ouvert : l'ouverture reste fluide
-        if (t.ic.l) collerLisse(im, t.ic, cx + (larg - c) / 2.f, cy + 12 * e, (float)c);
-        else pave(im, cx + (larg - c) / 2.f, cy + 12 * e, (float)c, (float)c, 11 * e, pal.trait, .16f);
-        ecrireImage(im, t.nom, {(LONG)(cx + 7 * e), (LONG)(cy + 59 * e), (LONG)(cx + larg - 7 * e), (LONG)(cy + 82 * e)}, V.petit, tx, DT_CENTER);
-        std::wstring cb = t.cible;
-        nommer(t.nom);
-        zoneV(r, [cb] { fermerVolet(); lancer(cb); });
-    }
-    std::copy(dessus.begin(), dessus.end(), &im.p[(size_t)a0 * im.l]);
-    std::copy(dessous.begin(), dessous.end(), &im.p[(size_t)bas0 * im.l]);
-    if (V.vues.empty() && g_applisPretes) ecrireImage(im, tr(L"Aucune appli ne correspond."), {(LONG)x, (LONG)y, (LONG)(x + l), (LONG)(y + 40 * e)}, V.normal, pal.grise, DT_CENTER);
-    if (V.total > vis) pave(im, V.m + V.l - 11 * e, y + (vis - vis * vis / (float)V.total) * V.defil.x / std::max(1, V.total - vis), 4 * e, vis * vis / (float)V.total, 2 * e, pal.trait, .35f);
-    alimentation(im, x, V.haut + V.h - 52 * e, l, tx);
-}
-static bool modeSombre() { DWORD v = 1, t = sizeof v; RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &t); return !v; }
-static void basculerSombre() {
-    DWORD v = modeSombre();
-    for (auto n : {L"AppsUseLightTheme", L"SystemUsesLightTheme"}) RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", n, REG_DWORD, &v, sizeof v);
-    DWORD_PTR r;
-    SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet", SMTO_ABORTIFHUNG, 200, &r);
-}
-// Une section arrive : le panneau s'agrandit d'abord, elle s'éclaire ensuite
-static float apparait(float t) { return std::clamp((t - .35f) / .65f, 0.f, 1.f); }
-static void peindreCentre(Image& im) {
-    float e = V.ech, x = V.m + 18 * e, y = V.haut + 18 * e, l = V.l - 36 * e, g = 10 * e;
-    COLORREF tx = pal.texte;
-    auto tuile = [&](int c, int n, float h, const wchar_t* t, const std::wstring& s, bool on, std::function<void()> f) {
-        float w = (l - (n - 1) * g) / n, X = x + c * (w + g);
-        RECT r{(LONG)X, (LONG)y, (LONG)(X + w), (LONG)(y + h)};
-        paveV(im, X, y, w, h, 15 * e, on ? reg.survol : pal.trait, on ? .92f : .11f + .09f * lueurV(r, t), .13f);
-        texteV(im, t, {(LONG)(X + 12 * e), (LONG)(y + (s.empty() ? 0 : 9 * e)), (LONG)(X + w - 8 * e), (LONG)(y + (s.empty() ? h : 29 * e))}, V.gras, on ? BLANC : tx, s.empty() ? DT_CENTER : DT_LEFT);
-        nommer(s.empty() ? std::wstring(t) + (on ? std::wstring(L", ") + tr(L"allumé") : L"") : std::wstring(t) + L", " + s);
-        if (!s.empty()) texteV(im, s, {(LONG)(X + 12 * e), (LONG)(y + 28 * e), (LONG)(X + w - 8 * e), (LONG)(y + 46 * e)}, V.petit, on ? BLANC : pal.grise);
-        zoneV(r, f);
-    };
-    auto page = [](const wchar_t* u) { return [u] { fermerVolet(); lancer(u); }; };
-    bool net = g_reseau;
-    tuile(0, 2, 54 * e, tr(L"Réseau"), net ? tr(L"Connecté") : tr(L"Hors ligne"), net, page(L"ms-settings:network-status"));
-    tuile(1, 2, 54 * e, tr(L"Bluetooth"), tr(L"Réglages"), false, page(L"ms-settings:bluetooth"));
-    y += 54 * e + g;
-    bool so = modeSombre();
-    tuile(0, 3, 40 * e, tr(L"Sombre"), L"", so, [] { basculerSombre(); });
-    tuile(1, 3, 40 * e, tr(L"Capture"), L"", false, page(L"ms-screenclip:"));
-    tuile(2, 3, 40 * e, tr(L"Réglages"), L"", false, page(L"ms-settings:"));
-    y += 40 * e + g;
-    auto mu = musique();
-    V.al = apparait(V.pMusique.x);
-    if (mu->la && V.al > 0) {
-        paveV(im, x, y, l, 66 * e, 15 * e, pal.trait, .11f, .13f);
-        float tx0 = x + 12 * e;
-        if (mu->pochette.l) { collerLisse(im, mu->pochette, x + 9 * e, y + 9 * e, 48 * e, V.al, 9 * e); tx0 += 56 * e; }
-        texteV(im, mu->titre, {(LONG)tx0, (LONG)(y + 13 * e), (LONG)(x + l - 96 * e), (LONG)(y + 33 * e)}, V.gras, tx);
-        texteV(im, mu->artiste, {(LONG)tx0, (LONG)(y + 33 * e), (LONG)(x + l - 96 * e), (LONG)(y + 51 * e)}, V.petit, pal.grise);
-        for (int i = 0; i < 3; i++) {
-            float cx = x + l - (78 - i * 29) * e, cy = y + 33 * e;
-            if (i == 1 && mu->joue) { paveV(im, cx - 5 * e, cy - 6 * e, 3.4f * e, 12 * e, e, tx, 1); paveV(im, cx + 1.6f * e, cy - 6 * e, 3.4f * e, 12 * e, e, tx, 1); }
-            else triangle(im, cx, cy, (i == 1 ? 9 : 7) * e, i ? 1 : -1, tx);
-            nommer(i == 0 ? tr(L"Morceau précédent") : i == 1 ? tr(L"Lecture ou pause") : tr(L"Morceau suivant"));
-            zoneV({(LONG)(cx - 14 * e), (LONG)(cy - 16 * e), (LONG)(cx + 14 * e), (LONG)(cy + 16 * e)}, [i] { commanderMusique(i == 0 ? M_PRECEDENT : i == 1 ? M_LECTURE : M_SUIVANT); });
-        }
-        y += (66 * e + g) * V.pMusique.x;
-    }
-    V.al = 1;
-    paveV(im, x, y, l, 62 * e, 15 * e, pal.trait, .11f, .13f);
-    texteV(im, g_volume < 0 ? tr(L"Aucune sortie audio") : g_muet ? tr(L"Son coupé") : tr(L"Volume"), {(LONG)(x + 14 * e), (LONG)(y + 8 * e), (LONG)(x + l - 60 * e), (LONG)(y + 28 * e)}, V.gras, tx);
-    if (g_volume >= 0) {
-        texteV(im, std::to_wstring((int)(g_volume * 100 + .5f)) + L" %", {(LONG)(x + l - 80 * e), (LONG)(y + 8 * e), (LONG)(x + l - 14 * e), (LONG)(y + 28 * e)}, V.petit, pal.grise, DT_RIGHT);
-        nommer(tr(L"Couper ou remettre le son"));
-        zoneV({(LONG)x, (LONG)y, (LONG)(x + l), (LONG)(y + 30 * e)}, [] { couperSon(); });
-        nommer(tr(L"Volume"), g_volume);
-        curseur(im, x + 14 * e, y + 36 * e, l - 28 * e, 14 * e, g_muet ? 0 : g_volume, reg.survol, [](float v) { changerVolume(v); });
-    }
-    y += 62 * e + g;
-    V.al = apparait(V.pLumiere.x);
-    if (V.al > 0) {
-        int v = std::max(0, g_lumiere.load());
-        paveV(im, x, y, l, 62 * e, 15 * e, pal.trait, .11f, .13f);
-        texteV(im, tr(L"Luminosité"), {(LONG)(x + 14 * e), (LONG)(y + 8 * e), (LONG)(x + l - 60 * e), (LONG)(y + 28 * e)}, V.gras, tx);
-        texteV(im, std::to_wstring(v) + L" %", {(LONG)(x + l - 80 * e), (LONG)(y + 8 * e), (LONG)(x + l - 14 * e), (LONG)(y + 28 * e)}, V.petit, pal.grise, DT_RIGHT);
-        nommer(tr(L"Luminosité"), v / 100.f);
-        curseur(im, x + 14 * e, y + 36 * e, l - 28 * e, 14 * e, v / 100.f, RGB(255, 190, 80), reglerLumiere);
-        y += (62 * e + g) * V.pLumiere.x;
-    }
-    V.al = apparait(V.pSons.x);
-    if (!V.sons.empty() && V.al > 0) {
-        float h = (V.sons.size() * 27 + 16) * e;
-        paveV(im, x, y, l, h, 15 * e, pal.trait, .11f, .13f);
-        for (size_t i = 0; i < V.sons.size(); i++) {
-            float cy = y + (10 + i * 27) * e;
-            texteV(im, V.sons[i].nom, {(LONG)(x + 14 * e), (LONG)cy, (LONG)(x + 126 * e), (LONG)(cy + 22 * e)}, V.petit, tx);
-            nommer(V.sons[i].nom, V.sons[i].volume);
-            curseur(im, x + 132 * e, cy + 6 * e, l - 146 * e, 10 * e, V.sons[i].muet ? 0 : V.sons[i].volume, pal.clair ? RGB(90, 98, 112) : RGB(235, 238, 243), [i](float v) { if (i < V.sons.size()) { V.sons[i].volume = v; V.sons[i].muet = false; reglerSon(V.sons[i].nom, v); } });
-        }
-        y += (h + g) * V.pSons.x;
-    }
-    V.al = 1;
-    alimentation(im, x, V.haut + V.h - 52 * e, l, tx);
-}
-static void peindreIcones(Image& im) {
-    float e = V.ech, x = V.m + 12 * e, y = V.haut + 12 * e, c = 44 * e;
-    auto v = iconesVisibles();
-    std::wstring nom;
-    for (size_t k = 0; k < v.size(); k++) {
-        float cx = x + (k % 6) * c, cy = y + (k / 6) * c;
-        RECT r{(LONG)cx, (LONG)cy, (LONG)(cx + c), (LONG)(cy + c)};
-        float sv = lueurV(r, std::to_wstring(v[k]));
-        pave(im, cx + 2 * e, cy + 2 * e, c - 4 * e, c - 4 * e, 11 * e, pal.trait, .16f * sv, .12f * sv, e);
-        if (surV(r)) nom = icones[v[k]].nom;
-        dessinerIcone(im, icones[v[k]], cx + c / 2 - 11 * e, cy + c / 2 - 11 * e, 22 * e);
-        int i = v[k];
-        nommer(icones[i].nom);
-        zoneV(r, [i] { clicIcone(i, WM_LBUTTONUP); fermerVolet(); });
-    }
-    if (v.empty()) nom = tr(L"Aucune icône pour l'instant.");
-    ecrireImage(im, nom, {(LONG)(x + 6 * e), (LONG)(V.haut + V.h - 34 * e), (LONG)(V.m + V.l - 14 * e), (LONG)(V.haut + V.h - 10 * e)}, V.petit, pal.grise);
-}
-static float hauteurCentre(float mu, float lu, float so) { return (36 + 54 + 10 + 40 + 10 + 62 + 10 + 34 + 72 * lu + 76 * mu + (V.nSons ? (V.nSons * 27 + 26) * so : 0)) * V.ech; }
-static std::vector<ElementAcces> accesVolet() {
-    std::vector<ElementAcces> r;
-    RECT f;
-    GetWindowRect(V.w, &f);
-    for (size_t i = 0; i < V.z.size(); i++) {
-        ZoneV& z = V.z[i];
-        ElementAcces e;
-        e.nom = z.nom;
-        e.ecran = z.r;
-        OffsetRect(&e.ecran, f.left, f.top);
-        if (z.v >= 0) { e.role = ROLE_SYSTEM_SLIDER; e.valeur = std::to_wstring((int)(z.v * 100 + .5f)) + L" %"; }
-        if ((int)i == V.foc) e.etat = STATE_SYSTEM_FOCUSED;
-        e.agir = z.clic;
-        r.push_back(e);
-    }
-    return r;
-}
-static void placerVolet() {  // position et transparence seules : rien à redessiner
-    if (!V.surface || !*V.surface) return;
-    POINT s{}, p{V.pos.x, V.pos.y + (LONG)((1 - V.ouv.x) * 16 * V.ech + .5f)};
-    SIZE z{V.surface->l, V.surface->h};
-    BLENDFUNCTION f{AC_SRC_OVER, 0, (BYTE)(255 * std::clamp(V.ouv.x, 0.f, 1.f)), AC_SRC_ALPHA};
-    UpdateLayeredWindow(V.w, nullptr, &p, &z, V.surface->dc, &s, 0, &f, ULW_ALPHA);
-}
-static void afficherVolet() { if (V.w) { V.sale = true; demanderImages(); } }
-static void dessinerVolet() {
-    V.sale = V.bouge = false;
-    if (V.quoi == 2) V.h = std::min((int)hauteurCentre(V.pMusique.x, V.pLumiere.x, V.pSons.x), V.H);
-    V.haut = V.m + V.H - V.h;
-    if (V.hPlaque != V.h) {  // l'ombre et le verre suivent la hauteur du panneau
-        V.hPlaque = V.h;
-        verre(V.fond, V.plaque, V.m, V.l, V.h, V.ech, V.r, palette(V.r), true, 0, V.H - V.h, V.teinte);
-    }
-    Image& im = V.im;
-    im.taille(V.l + 2 * V.m, V.H + 2 * V.m);
-    std::copy(V.plaque.p.begin(), V.plaque.p.end(), im.p.begin() + (size_t)(V.H - V.h) * im.l);
-    V.z.clear();
-    if (V.quoi == 1) peindreLanceur(im); else if (V.quoi == 3) peindreIcones(im); else peindreCentre(im);
-    if (V.foc >= (int)V.z.size()) V.foc = -1;
-    if (V.foc >= 0) {  // repère de la navigation au clavier
-        RECT q = V.z[V.foc].r;
-        for (int i = 0; i < 2; i++) pave(im, q.left - (1.f + i) * V.ech, q.top - (1.f + i) * V.ech, q.right - q.left + (2 + 2 * i) * V.ech, q.bottom - q.top + (2 + 2 * i) * V.ech, 12 * V.ech, BLANC, 0, .95f, V.ech);
-    }
-    if (!V.surface) V.surface = new Dib(im.l, im.h);
-    if (!*V.surface) return;
-    std::copy(im.p.begin(), im.p.end(), V.surface->bits);
-    GdiFlush();
-    placerVolet();
-}
-static bool avancerVolet(float dt) {
-    if (!V.w) return false;
-    bool encore = false, taille = false;
-    if (V.ouv.avancer(1, dt, 26)) { encore = true; if (V.quoi == 1 && V.ouv.x == 1) V.sale = true; if (!V.sale) placerVolet(); }
-    if (V.quoi == 1) { if (V.defil.avancer(V.butDefil, dt, 24, .3f)) { encore = true; V.sale = true; } }
-    if (V.quoi == 2) {
-        taille |= V.pMusique.avancer(musique()->la ? 1.f : 0.f, dt, 22);
-        taille |= V.pLumiere.avancer(g_lumiere >= 0 ? 1.f : 0.f, dt, 22);
-        if (V.sons.size() && !V.nSons) V.nSons = (int)V.sons.size();
-        taille |= V.pSons.avancer(V.sons.empty() ? 0.f : 1.f, dt, 22);
-    }
-    V.dt = dt;
-    if (V.sale || V.bouge || taille) dessinerVolet();
-    return encore || taille || V.bouge;
-}
-static bool avancerFantomes(float dt) {
-    for (size_t i = fantomes.size(); i-- > 0;) {
-        Fantome& f = fantomes[i];
-        f.x -= dt / .12f;
-        if (f.x <= 0) { DestroyWindow(f.w); fantomes.erase(fantomes.begin() + i); continue; }
-        BLENDFUNCTION b{AC_SRC_OVER, 0, (BYTE)(255 * f.x * f.x), AC_SRC_ALPHA};
-        POINT s{}, p{f.p.x, f.p.y + (LONG)((1 - f.x) * 10)};
-        SIZE z{f.s->l, f.s->h};
-        UpdateLayeredWindow(f.w, nullptr, &p, &z, f.s->dc, &s, 0, &b, ULW_ALPHA);
-    }
-    return !fantomes.empty();
-}
-static void fermerVolet() {
-    if (!V.w) return;
-    HWND w = V.w;
-    V.w = nullptr;
-    V.ferme = GetTickCount64();
-    V.fermeQuoi = V.quoi;
-    if (GetCapture() == w) ReleaseCapture();
-    if (GetForegroundWindow() == w && IsWindow(V.retour)) SetForegroundWindow(V.retour);
-    SetWindowLongPtrW(w, GWL_EXSTYLE, GetWindowLongPtrW(w, GWL_EXSTYLE) | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
-    if (V.ouv.x > .1f && V.surface && *V.surface) { fantomes.push_back({w, V.pos, std::min(1.f, V.ouv.x), std::shared_ptr<Dib>(V.surface)}); demanderImages(); }
-    else { delete V.surface; DestroyWindow(w); }
-    for (HFONT* f : {&V.titre, &V.gras, &V.normal, &V.petit, &V.sym}) jeterPolice(*f);
-    V.plaque = Image(); V.fond = Image(); V.im = Image();  // mémoire rendue à Windows
-    V.surface = nullptr;
-    V.vues = {}; V.sons = {}; V.z = {}; V.glisse = nullptr;
-    V.lueur.clear();
-    V.recherche.clear();
-    if (V.quoi == 2) suivreLumiere(false, nullptr, nullptr);
-    if (V.d && actifB(L"dock.autoMasque") && V.d->survol < 0) { V.d->voulueCachee = true; V.d->survolDepuis = 0; animer(*V.d); }
-}
-static LRESULT CALLBACK procVolet(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (h != V.w) return DefWindowProcW(h, m, w, l);
-    switch (m) {
-        case WM_GETOBJECT: { LRESULT r; if (repondreAcces(h, w, l, V.quoi == 1 ? tr(L"Applications") : V.quoi == 3 ? tr(L"Icônes cachées") : tr(L"Centre de contrôle"), accesVolet, r)) return r; break; }
-        case WM_RBUTTONUP: if (V.quoi == 3) { V.cur = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; auto v = iconesVisibles(); for (size_t k = 0; k < V.z.size() && k < v.size(); k++) if (surV(V.z[k].r)) { clicIcone(v[k], WM_RBUTTONUP); fermerVolet(); break; } } return 0;
-        case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) PostMessageW(h, WM_APP, 0, 0); return 0;
-        case WM_APP: fermerVolet(); return 0;
-        case WM_MOUSEMOVE: {
-            V.cur = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            if (V.glisse) { V.glisse(std::clamp((V.cur.x - V.rg.left) / (float)(V.rg.right - V.rg.left), 0.f, 1.f)); afficherVolet(); return 0; }
-            TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, h, 0};
-            TrackMouseEvent(&t);
-            static int avant = -1;
-            int i = -1;
-            for (size_t k = 0; k < V.z.size(); k++) if (surV(V.z[k].r)) i = (int)k;
-            if (i != avant) { avant = i; afficherVolet(); }
-            return 0;
-        }
-        case WM_MOUSELEAVE: V.cur = {-1, -1}; afficherVolet(); return 0;
-        case WM_LBUTTONDOWN:
-            V.cur = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            for (size_t k = V.z.size(); k-- > 0;) if (surV(V.z[k].r) && V.z[k].glisse) { V.glisse = V.z[k].glisse; V.rg = V.z[k].r; SetCapture(h); SendMessageW(h, WM_MOUSEMOVE, w, l); break; }
-            return 0;
-        case WM_LBUTTONUP:
-            V.cur = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-            if (V.glisse) { V.glisse = nullptr; ReleaseCapture(); toutAfficher(); return 0; }
-            for (size_t k = V.z.size(); k-- > 0;) if (surV(V.z[k].r) && V.z[k].clic) { auto f = V.z[k].clic; f(); afficherVolet(); break; }
-            return 0;
-        case WM_MOUSEWHEEL: V.butDefil = std::max(0.f, V.butDefil - GET_WHEEL_DELTA_WPARAM(w) * 92 * V.ech / 120); afficherVolet(); return 0;
-        case WM_CHAR:
-            if (V.quoi != 1) return 0;
-            if (w == 8) { if (!V.recherche.empty()) V.recherche.pop_back(); }
-            else if (w >= 32 && V.recherche.size() < 40) V.recherche += (wchar_t)w;
-            else return 0;
-            V.foc = -1;
-            filtrer();
-            afficherVolet();
-            return 0;
-        case WM_KEYDOWN: {
-            if (w == VK_ESCAPE) { fermerVolet(); return 0; }
-            if (w == VK_TAB && !V.z.empty()) {
-                int n = (int)V.z.size(), p = GetKeyState(VK_SHIFT) < 0 ? -1 : 1;
-                V.foc = V.foc < 0 ? (p > 0 ? 0 : n - 1) : (V.foc + p + n) % n;
-                afficherVolet();
-                NotifyWinEvent(EVENT_OBJECT_FOCUS, h, OBJID_CLIENT, V.foc + 1);
-                return 0;
-            }
-            if (V.foc >= 0 && V.foc < (int)V.z.size()) {
-                ZoneV z = V.z[V.foc];
-                if ((w == VK_RETURN || (w == VK_SPACE && V.quoi != 1)) && z.clic) { z.clic(); afficherVolet(); return 0; }
-                if (z.glisse && (w == VK_LEFT || w == VK_RIGHT)) { z.glisse(std::clamp(z.v + (w == VK_RIGHT ? .05f : -.05f), 0.f, 1.f)); afficherVolet(); toutAfficher(); return 0; }
-            }
-            if (V.quoi != 1) return 0;
-            int n = (int)V.vues.size(), d = w == VK_RIGHT ? 1 : w == VK_LEFT ? -1 : w == VK_DOWN ? 6 : w == VK_UP ? -6 : 0;
-            if (w == VK_RETURN) { lancerChoix(); return 0; }
-            if (d && n) { V.choix = std::clamp(V.choix + d, 0, n - 1); int hl = (int)(92 * V.ech), y = V.choix / 6 * hl; V.butDefil = std::clamp(V.butDefil, y - 2.f * hl, (float)y); afficherVolet(); }
-            return 0;
-        }
-    }
-    return DefWindowProcW(h, m, w, l);
-}
-static void ouvrirVolet(int quoi, Dock& d, float x) {
-    bool meme = V.w ? V.quoi == quoi : GetTickCount64() - V.ferme < 250 && V.fermeQuoi == quoi;  // reclic : on referme
-    fermerVolet();
-    fermerApercus();
-    if (meme) { V.ferme = 0; return; }
-    if (!fantomes.empty()) { for (auto& f : fantomes) DestroyWindow(f.w); fantomes.clear(); DwmFlush(); }  // l'ancien panneau ne doit pas être sur la photo
-    HWND dev = GetForegroundWindow();
-    V.retour = dev;
-    V.quoi = quoi;
-    V.d = &d;
-    V.x = x;
-    V.foc = -1;
-    V.nSons = 0;
-    if (quoi == 2) { suivreLumiere(true, d.ecran, g_principale); chargerSons(); }
-    float e = V.ech = d.ech;
-    auto c = [&](float t, int p) { return CreateFontW(-(int)(t * e + .5f), 0, 0, 0, p, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI"); };
-    V.gras = c(13, 600); V.normal = c(14.5f, 400); V.petit = c(12, 400);
-    V.m = (int)(26 * e);
-    int place = (int)(d.r.bottom - d.bas - d.H - d.mon.top - 24 * e);
-    if (quoi == 1) { V.l = (int)(640 * e); V.h = V.H = std::min(place, (int)(520 * e)); chargerApplis(); filtrer(); }
-    else if (quoi == 3) { V.l = (int)(288 * e); V.h = V.H = std::min(place, (int)(((iconesVisibles().size() + 5) / 6 * 44 + 52) * e)); }
-    else {
-        V.l = (int)(350 * e);
-        V.pMusique.poser(musique()->la ? 1.f : 0.f);
-        V.pLumiere.poser(g_lumiere >= 0 ? 1.f : 0.f);
-        V.pSons.poser(0);
-        V.nSons = 5;  // de quoi accueillir la suite sans reprendre de photo de l'écran
-        V.H = std::min(place, (int)hauteurCentre(1, 1, 1) + 1);
-        V.nSons = 0;
-        V.h = std::min(V.H, (int)hauteurCentre(V.pMusique.x, V.pLumiere.x, 0));
-    }
-    int X = std::clamp((int)(d.r.left + x) - V.l / 2, (int)(d.mon.left + 10 * e), (int)(d.mon.right - V.l - 10 * e)), Y = d.r.bottom - d.bas - d.H - (int)(12 * e) - V.H;
-    Panneau p;
-    p.ecran = {X, Y, X + V.l, Y + V.H};
-    p.l = V.l; p.h = V.H; p.m = V.m;
-    if (!capturer(p, V.fond)) V.fond.taille(V.l + 2 * V.m, V.H + 2 * V.m);
-    V.r = reg;
-    V.r.opacite = std::max(reg.opacite, 62); V.r.flou = std::max(reg.flou, 22); V.r.arrondi = 24; V.r.ombre = true;
-    flouter(V.fond, (int)(V.r.flou * e / 2 + .5f));
-    V.teinte = teinteLisible(V.fond, {V.m, V.m + V.H - V.h, V.m + V.l, V.m + V.H}, palette(V.r));
-    V.hPlaque = 0;
-    V.cur = {-1, -1};
-    V.pos = {X - V.m, Y - V.m};
-    V.ouv.poser(0);
-    V.defil.poser(0);
-    V.butDefil = 0;
-    V.w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kVolet, L"WinShift", WS_POPUP, V.pos.x, V.pos.y, V.l + 2 * V.m, V.H + 2 * V.m, nullptr, nullptr, inst, nullptr);
-    V.dt = 0;
-    dessinerVolet();
-    ShowWindow(V.w, SW_SHOW);
-    SetForegroundWindow(V.w);
-    demanderImages();
-}
+#include "volets.cpp"
 
 // --------------------------------------------------- Aperçus des fenêtres au survol
 static struct {
@@ -1664,7 +1297,7 @@ static LRESULT CALLBACK procApercu(HWND h, UINT m, WPARAM w, LPARAM l) {
             GetClientRect(h, &c);
             Dib image(std::max(1L, c.right), std::max(1L, c.bottom));  // tout est préparé à côté : pas de clignotement
             HDC dc = image.dc;
-            HBRUSH b = CreateSolidBrush(RGB(26, 28, 36));
+            HBRUSH b = CreateSolidBrush(RGB(20, 22, 29));
             FillRect(dc, &c, b);
             DeleteObject(b);
             SetBkMode(dc, TRANSPARENT);
@@ -1808,7 +1441,8 @@ static bool avancerDock(Dock& d, float dt) {
     if (viser(d.nomA, nom ? 1.f : 0.f, dt, nom ? .045f : .055f, .02f)) encore = dessin = true;
     if (d.glisse) { ranger(d); dessin = true; }
     if (d.zoom.x == 0 && d.survol < 0) { d.sourisX = -1; d.xs = -1; }
-    float but = d.voulueCachee ? 1.f : 0.f;
+    int t0, t1;
+    float but = d.voulueCachee && !trouDe(d, t0, t1) ? 1.f : 0.f;  // un panneau ouvert ou qui rentre retient la barre
     if (d.voulueCachee && !g_montrerWindows && GetTickCount64() - d.survolDepuis < 450) but = d.sortie.x > .5f ? 1.f : 0.f;  // minuteur 3 : on attend un peu avant de partir
     bool bouge = d.fond.l && d.sortie.avancer(but, dt, 19);
     encore |= bouge;
@@ -1838,9 +1472,8 @@ static bool image(float dt) {  // réponse à WM_IMAGE ; vrai si quelque chose b
         for (Dock* d : docks) { d->sale |= dessin; encore |= avancerDock(*d, dt); }
         encore |= avancerApercus(dt);
         encore |= avancerVolet(dt);
-        encore |= avancerFantomes(dt);
         for (Dock* d : docks) encore |= d->sale && d->fond.l && !d->plein && d->sortie.x < 1;
-        encore |= V.w && V.sale;
+        encore |= g_goutte && (g_goutte->verreSale || (V.w && V.sale));
     }
     return encore;
 }
@@ -1859,8 +1492,7 @@ static void creer(HMONITOR m) {
 static void detruire() {
     fermerVolet();
     fermerApercus();
-    for (auto& f : fantomes) DestroyWindow(f.w);
-    fantomes.clear();
+    if (g_goutte) { DestroyWindow(g_goutte->w); g_goutte.reset(); }
     for (Dock* d : docks) {
         APPBARDATA a{};
         a.cbSize = sizeof a;
@@ -1873,7 +1505,7 @@ static void detruire() {
         for (HFONT* f : {&d->gras, &d->petit, &d->sym}) jeterPolice(*f);
         delete d;
     }
-    docks.clear();
+    if (!docks.empty()) { docks.clear(); noterZones(); }
 }
 static void recreer() {
     detruire();
@@ -1958,14 +1590,14 @@ static void releverEtat() {
 }
 static void demarrer(HWND avertir) {
     static bool classes;
-    static bool secours;
     if (!classes) {
         classes = true;
         struct { const wchar_t* n; WNDPROC p; } C[] = {{kDock, procDock}, {kBord, procBord}, {kVolet, procVolet}, {kApercu, procApercu}};
         for (auto& k : C) { WNDCLASSW c{}; c.lpfnWndProc = k.p; c.hInstance = inst; c.lpszClassName = k.n; c.style = k.p == procDock ? CS_DBLCLKS : 0; c.hCursor = LoadCursorW(nullptr, IDC_ARROW); RegisterClassW(&c); }
         enregistrerClasse();
     }
-    if (!secours && actifB(L"dock.masquerWindows")) { secours = true; lancerSecours(); }
+    if (actifB(L"dock.masquerWindows") || actifB(L"dock.reserver")) lancerSecours();
+    rendreZones();
     g_enMarche = true;
     g_principale = avertir;
     RegisterShellHookWindow(avertir);
@@ -2024,8 +1656,8 @@ static void seconde() {
 static void lanceurClavier() {  // Ctrl + Alt + Espace
     if (docks.empty()) return;
     Dock& d = *docks[0];
-    for (auto& q : d.el) if (q.g == DEMARRER) { ouvrirVolet(1, d, q.x + q.l / 2); return; }
-    ouvrirVolet(1, d, (d.r.right - d.r.left) / 2.f);
+    for (auto& q : d.el) if (q.g == DEMARRER) { ouvrirVolet(1, d, q); return; }
+    ouvrirVolet(1, d, El{DEMARRER, -1, (d.r.right - d.r.left) / 2.f - 20 * d.ech, 40 * d.ech, -1});
 }
 static void reglage(const std::wstring& n, HWND avertir) {  // un réglage « dock. » vient de changer
     bool on = allume(L"dock.actif");

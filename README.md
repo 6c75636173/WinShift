@@ -16,7 +16,7 @@ Gratuit, open source, sans compte ni connexion. Tout est éteint au départ : vo
 
 [Fonctions](#fonctions) · [Installation](#installation) · [Sécurité](#sécurité-et-vie-privée) · [Mémoire](#mémoire) · [Questions](#questions) · [Nouveautés](CHANGELOG.md) · [English](README.en.md)
 
-<img src="docs/bureau.jpg" alt="Un bureau avec la barre WinShift, une bulle de musique, une bulle Discord et un menu en verre">
+<img src="docs/bureau.jpg" alt="Un bureau avec la barre WinShift, son centre de contrôle ouvert et une fenêtre de fichiers en verre">
 
 </div>
 
@@ -27,32 +27,38 @@ Gratuit, open source, sans compte ni connexion. Tout est éteint au départ : vo
 
 ### Barre des tâches
 
-<div align="center"><img src="docs/zoom.gif" alt="Les icônes grossissent au passage de la souris"></div>
+<div align="center"><img src="docs/zoom.gif" alt="Les icônes grossissent au passage de la souris et la barre se bombe au-dessus d'elles"></div>
 
+- **Du vrai verre** : sombre, transparent, à peine flouté, avec chaque icône posée sur sa petite plaque.
 - **Vos applis** : les épinglées sont reprises de la barre de Windows au premier lancement, et se rangent en les glissant.
-- **Musique** : titre, pochette et commandes, pour les lecteurs que Windows reconnaît.
-- **Appel Discord** : une bulle avec la durée, tant que Discord utilise votre micro.
-- **Icônes près de l'horloge** : dans la barre ou dans un petit volet, avec leurs clics habituels.
-- **À votre goût** : taille, zoom, alignement, masquage automatique, plusieurs écrans, aperçus des fenêtres.
+- **Des panneaux qui coulent** : chacun sort de son bouton comme une goutte, puis se détache.
+- **À votre goût** : taille, zoom au survol, couleurs, alignement, masquage automatique, plusieurs écrans, aperçus des fenêtres.
 
-<div align="center"><img src="docs/icones.png" alt="La barre avec les icônes des logiciels près de l'horloge"></div>
+<div align="center"><img src="docs/goutte.gif" width="440" alt="Le calendrier sort de l'horloge comme une goutte, puis y retourne"></div>
 
-| Lanceur avec recherche | Centre de contrôle | Clic droit |
+| Lanceur avec recherche | Centre de contrôle | Calendrier |
 |---|---|---|
-| ![Lanceur d'applications avec recherche](docs/lanceur.png) | ![Réseau, mode sombre, musique, luminosité et volume par logiciel](docs/centre.png) | ![Menu d'une appli dans la barre](docs/menu-barre.png) |
+| ![Lanceur d'applications avec recherche](docs/lanceur.png) | ![Réseau, mode sombre, musique, luminosité et volume par logiciel](docs/centre.png) | ![L'heure, le mois et l'accès aux notifications de Windows](docs/calendrier.png) |
+| **Musique** | **Appel Discord** | **Applis en arrière-plan** |
+| ![Pochette, avancée du morceau, commandes et volume](docs/musique.png) | ![Durée de l'appel, micro et volume](docs/discord.png) | ![Les icônes habituelles de l'horloge, en liste](docs/icones.png) |
+
+La musique vient des lecteurs que Windows reconnaît. La bulle Discord apparaît tant que Discord utilise votre micro.
 
 ### Menus du clic droit
 
-<div align="center"><img src="docs/themes.gif" alt="Les cinq thèmes : Minuit, Givre, Cristal, Néon, Léger"></div>
+<div align="center"><img src="docs/themes.gif" alt="Les six thèmes : Liquide, Minuit, Givre, Cristal, Néon, Léger"></div>
 
-- **Cinq thèmes** modifiables, avec un aperçu en direct.
-- **Le menu complet de Windows 11**, sans passer par « Afficher plus d'options ».
+- **Six thèmes** modifiables, avec un aperçu en direct.
+- **Le menu complet de Windows 11**, sans passer par « Afficher plus d'options ». Il s'allume avec les menus en verre : le petit menu de l'Explorateur, dessiné par Windows, ne peut pas changer de matière.
 - **Un tri facile** : un clic molette masque une entrée, l'appli permet de la remettre.
 
 WinShift redessine le vrai menu : les commandes restent celles de Windows et de vos logiciels.
 
 ### Fenêtres
 
+<div align="center"><img src="docs/fenetre.jpg" width="720" alt="Une fenêtre de fichiers en verre : le fond d'écran se devine derrière, flouté"></div>
+
+- **L'Explorateur de fichiers en verre**, ainsi que les logiciels que vous choisissez, avec une transparence réglable
 - Coins arrondis, petits ou carrés, et liseré de couleur
 - Barre de titre en verre dépoli, en Mica ou en couleur unie
 - Fenêtre active repérée par sa propre couleur
@@ -78,10 +84,12 @@ WinShift redessine le vrai menu : les commandes restent celles de Windows et de 
 | ![Réglages des menus avec aperçu en direct](docs/reglages-menus.png) | ![Réglages des fenêtres](docs/reglages-fenetres.png) |
 | **Options** | **En anglais** |
 | ![Langue, démarrage et partage](docs/reglages-options.png) | ![La page d'accueil en anglais](docs/settings-en.png) |
+| **Programmes** | **Clic droit dans la barre** |
+| ![Le choix des programmes, et de ce qui change pour chacun](docs/reglages-programmes.png) | ![Ouvrir, détacher, déplacer](docs/menu-barre.png) |
 
 </details>
 
-<sub>Captures faites dans un environnement de test, avec des applis, une musique et un appel de démonstration.</sub>
+<sub>Captures faites dans un environnement de test, avec des applis, une musique et un appel de démonstration. Le flou derrière les fenêtres est dessiné par Windows : il est reproduit sur ces images.</sub>
 
 ## Installation
 
@@ -110,6 +118,7 @@ L'appli n'est pas signée, Windows peut donc afficher un avertissement. Ne désa
 - **Aucune connexion Internet** et aucune statistique. Vos réglages restent sur votre PC, dans `HKCU\Software\WinShift`.
 - **La barre de Windows est masquée, jamais modifiée.** Si WinShift s'arrête brutalement, `WinShiftSecours.exe` la rétablit et rend aux fenêtres leur apparence.
 - **Pour les menus en verre**, `WinShift.dll` est chargée dans les programmes que vous choisissez. Au départ, c'est l'Explorateur uniquement.
+- **Pour les fenêtres en verre**, rien n'est chargé nulle part : WinShift rend la fenêtre un peu transparente et place derrière elle une vitre vide, que Windows floute.
 - **Pour les icônes près de l'horloge**, WinShift reçoit ce que les logiciels envoient à la barre de Windows, puis le lui transmet. Rien n'est enregistré.
 - **En cas de plantage** d'un programme juste après l'activation, tous les effets sont coupés.
 
@@ -122,9 +131,10 @@ WinShift est écrit en C++ natif, sans moteur web ni .NET, et prend environ 1,2 
 | Mémoire privée, réglages fermés | |
 |---|---:|
 | Programme presque vide, pour comparer | 4,6 Mo |
-| WinShift, menus seuls | 9 Mo |
-| WinShift, barre et icônes | 15,8 Mo |
-| `WinShiftSecours.exe` | 3,4 Mo |
+| WinShift, menus seuls | 8,6 Mo |
+| WinShift, barre et icônes | 16,2 Mo |
+| WinShift, tout allumé | 18,3 Mo |
+| `WinShiftSecours.exe` | 3,3 Mo |
 
 <sub>Mesuré sous Wine 9. Les valeurs seront différentes sous Windows : la page <b>Performances</b> affiche celles de votre PC.</sub>
 
@@ -135,10 +145,15 @@ Pour consommer le moins possible, ouvrez la page Performances et cliquez sur **T
 - La luminosité ne s'affiche que si l'écran accepte d'être réglé par Windows : la plupart des portables, et certains écrans externes.
 - Le volume, le réseau et la batterie gardent l'icône de WinShift. Les notifications restent celles de Windows.
 - Les menus que les logiciels dessinent eux-mêmes ne changent pas : navigateurs, Discord, VS Code.
-- Les menus en verre ne couvrent ni les programmes 32 bits, ni ceux lancés en administrateur.
+- Les menus en verre ne couvrent ni les programmes 32 bits, ni ceux lancés en administrateur. Les fenêtres en verre laissent seulement de côté les seconds.
+- Quand vous déplacez vite une fenêtre en verre, son flou peut la suivre avec une image de retard.
+- Le verre de la barre montre votre fond d'écran. Avec un fond animé, allumez « Fond en direct ».
 - Avec l'option « Fond en direct », la barre n'apparaît pas dans les captures d'écran.
 
 ## Questions
+
+**Le verre ne s'applique pas dans l'Explorateur de fichiers ?**
+Pour le clic droit, vérifiez que **Menu complet de Windows 11** est allumé dans la page Menus. Pour la fenêtre elle-même, allumez **Fenêtres en verre** dans la page Fenêtres. Après une mise à jour, redémarrez le PC.
 
 **WinShift ralentit-il les jeux ?**
 Activez **Pause en plein écran** : les effets se débranchent pendant la partie.
@@ -173,7 +188,10 @@ Le résultat arrive dans `dist/`.
 | Fichier | Rôle |
 |---|---|
 | `src/appli.cpp` | L'appli de réglages |
-| `src/barre.cpp` | La barre, le lanceur, le centre de contrôle et les aperçus |
+| `src/barre.cpp` | La barre et les aperçus |
+| `src/volets.cpp` | Le lanceur, le centre de contrôle et les autres panneaux |
+| `src/liquide.cpp` | Le verre qui se bombe et se rejoint comme des gouttes |
+| `src/vitre.cpp` | Les fenêtres en verre |
 | `src/icones.cpp` | Les icônes près de l'horloge |
 | `src/systeme.cpp` | Icônes des applis, son, musique, fond d'écran |
 | `src/luminosite.cpp` | La luminosité des écrans |
@@ -181,7 +199,7 @@ Le résultat arrive dans `dist/`.
 | `src/acces.cpp` | La description pour les lecteurs d'écran |
 | `src/langue.hpp` | Les textes anglais |
 | `src/secours.c` | La remise en état après un arrêt brutal |
-| `src/effets.cpp` | Le dessin du verre, les menus et les fenêtres |
+| `src/effets.cpp` | Les menus, les barres de titre et les outils de dessin |
 | `src/moteur.cpp` | Ce qui est chargé dans les programmes choisis |
 | `src/config.hpp` | Les réglages et leurs valeurs de départ |
 
@@ -195,7 +213,8 @@ Un bug, une idée ? [Ouvrez une *issue*](https://github.com/6c75636173/WinShift/
 
 - [MinHook](https://github.com/TsudaKageyu/minhook) de Tsuda Kageyu, licence BSD 2 clauses
 - Les mods [Windhawk](https://windhawk.net) *Classic context menu on Windows 11* et *Disable Immersive Context Menus*, pour deux techniques liées au menu de Windows 11
+- Le mod Windhawk [*Frosted Window Blur*](https://windhawk.net/mods/frosted-window-blur) de JeremyWayne93, licence MIT, pour le principe de la vitre floutée placée derrière une fenêtre
 - [ManagedShell](https://github.com/cairoshell/ManagedShell) de Cairo Shell, dont l'étude a permis de comprendre comment Windows transmet les icônes près de l'horloge
-- [Glass Dock](https://github.com/Nixouuu/glass-dock) de Nixouuu, qui a inspiré la barre. Le code et les dessins de WinShift sont originaux.
+- [Glass Dock](https://github.com/Nixouuu/glass-dock) de Nixouuu, qui a inspiré la barre, ses panneaux et leur verre. Le code et les dessins de WinShift sont originaux.
 
 Projet indépendant, sans lien avec Microsoft, Apple ni Discord. Distribué sous licence [MIT](LICENSE).

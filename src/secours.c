@@ -33,7 +33,7 @@ static BOOL CALLBACK reparer(HWND h, LPARAM l) {
 void entree(void) {
     const wchar_t* c = GetCommandLineW();
     DWORD pid = 0, t;
-    wchar_t v[16];
+    wchar_t v[16], z[256];
     HANDLE p;
     HMODULE d;
     int i = lstrlenW(c);
@@ -58,6 +58,20 @@ void entree(void) {
         if (h) ShowWindow(h, SW_SHOWNA);
         while ((s = FindWindowExW(NULL, s, L"Shell_SecondaryTrayWnd", NULL)) != NULL) ShowWindow(s, SW_SHOWNA);
         RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\WinShift", L"dock.etatWindows", REG_SZ, L"-", 4);
+    }
+    t = sizeof z;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WinShift", L"dock.zones", RRF_RT_REG_SZ, NULL, z, &t) == ERROR_SUCCESS) {  // la place réservée en bas de l'écran
+        for (i = 0; z[i];) {
+            ULONG_PTR n = 0;
+            APPBARDATA a;
+            while (z[i] && (z[i] < L'0' || z[i] > L'9')) i++;
+            while (z[i] >= L'0' && z[i] <= L'9') n = n * 10 + (z[i++] - L'0');
+            if (!n || IsWindow((HWND)n)) continue;
+            SecureZeroMemory(&a, sizeof a);
+            a.cbSize = sizeof a;
+            a.hWnd = (HWND)n;
+            SHAppBarMessage(ABM_REMOVE, &a);
+        }
     }
     d = LoadLibraryW(L"dwmapi.dll");
     if (d) attribut = (Attribut)(void*)GetProcAddress(d, "DwmSetWindowAttribute");

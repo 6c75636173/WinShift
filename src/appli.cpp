@@ -1,6 +1,6 @@
 // WinShift - appli de réglages
 #define VL_APPLI
-#define VERSION L"2.3"
+#define VERSION L"2.4"
 #define DEPOT L"https://github.com/6c75636173/WinShift"
 #include "effets.cpp"
 #include <shellapi.h>
@@ -47,15 +47,18 @@ static float butDefil = 0;
 // ---------------------------------------------------------------- Réglages
 static bool actif(const wchar_t* n) { return allume(n); }
 static void redessiner() { InvalidateRect(W, nullptr, FALSE); }
+static void allerPage(int p) { if (p != page) alerte.clear(); page = p; defil = 0; redessiner(); }
 static void majPartout();
 static void majRaccourcisFenetres();
+static void majVitres(bool arret = false);
 static void majRaccourciLanceur();
 static void remettreFenetres();
 static void changement(const std::wstring& n) {  // ce qui se passe dans l'appli elle-même, sans le moteur
     if (n.rfind(L"dock.", 0) == 0) { barre::reglage(n, W); if (barre::g_enMarche) SetTimer(W, 4, 1000, nullptr); else KillTimer(W, 4); majRaccourciLanceur(); }
-    if (n.rfind(L"fenetres.", 0) == 0) { majPartout(); if (n == L"fenetres.raccourcis") majRaccourcisFenetres(); }
+    if (n.rfind(L"fenetres.verre", 0) == 0 || n.rfind(L"cible.", 0) == 0) { majVitres(); return; }
+    if (n.rfind(L"fenetres.", 0) == 0) { majPartout(); majVitres(); if (n == L"fenetres.raccourcis") majRaccourcisFenetres(); }
 }
-static void toutChanger() { for (auto n : {L"dock.", L"fenetres.raccourcis"}) changement(n); }
+static void toutChanger() { for (auto n : {L"dock.", L"fenetres.raccourcis", L"fenetres.verre"}) changement(n); }
 static void regler(const std::wstring& n, const std::wstring& v) { if (lireValeur(n) != v) { ecrireValeur(n, v); changement(n); } redessiner(); }
 static int nbActifs() {
     int n = 0;
@@ -70,7 +73,7 @@ static void toutCouper() {
 static bool besoinMoteur() {  // la barre et « Toutes les fenêtres » s'en passent
     if (allume(L"menus.actif") || allume(L"menus.classique")) return true;
     if (allume(L"fenetres.partout")) return false;
-    for (auto e : kEffets) if (!wcsncmp(e, L"fenetres.", 9) && allume(e)) return true;
+    for (auto e : kEffets) if (!wcsncmp(e, L"fenetres.", 9) && wcscmp(e, L"fenetres.verre") && allume(e)) return true;
     return false;
 }
 static void adapterMinuteur();
@@ -78,7 +81,7 @@ static bool enPause() { return lireValeur(L"appli.pause") == L"1"; }
 static bool g_pauseManuelle = false, g_pauseJeu = false;
 static void majPause() {
     const wchar_t* v = g_pauseManuelle || g_pauseJeu ? L"1" : L"0";
-    if (lireValeur(L"appli.pause") != v) { ecrireValeur(L"appli.pause", v); redessiner(); }
+    if (lireValeur(L"appli.pause") != v) { ecrireValeur(L"appli.pause", v); majVitres(); redessiner(); }
 }
 static bool pleinEcran() {
     QUERY_USER_NOTIFICATION_STATE q;
@@ -141,6 +144,7 @@ static void surveiller() {
     if ((lireValeur(L"appli.eco") == L"1") != eco) { ecrireValeur(L"appli.eco", eco ? L"1" : L"0"); barre::g_eco = eco; changement(L"dock."); redessiner(); }
     if (page == 1) { std::wstring m = lireRegistre(L"menus.masquees"); if (m != lireValeur(L"menus.masquees")) { g_copie[L"menus.masquees"] = m; redessiner(); } }
     adapterMinuteur();
+    if (allume(L"fenetres.verre")) majVitres();  // filet de sécurité : une fenêtre ouverte sans passer devant
     if (!besoinMoteur() && suivis.empty() && !IsWindowVisible(W)) return;  // rien à faire, on ne parcourt même pas les processus
     // Un logiciel suivi qui s'arrête juste après l'activation : par prudence on coupe tout.
     for (auto it = suivis.begin(); it != suivis.end();) {
@@ -177,12 +181,14 @@ static void surveiller() {
             DWORD se = 0, pid = pe.th32ProcessID;
             if (std::find(voulus.begin(), voulus.end(), exe) == voulus.end() || !ProcessIdToSessionId(pid, &se) || se != session) continue;
             auto it = suivis.find(pid);
-            if (it != suivis.end()) { neuf[exe] = !actifs ? tr(L"Prêt, rien à y appliquer") : it->second.ancien ? tr(L"Ancienne version : redémarrez ce logiciel") : !it->second.pret ? tr(L"Connexion...") : enPause() ? tr(L"En pause") : tr(L"Actif"); continue; }
-            if (!actifs) { neuf[exe] = tr(L"Prêt, rien à y appliquer"); continue; }
+            const bool vitre = allume(L"fenetres.verre") && lireValeur(L"cible." + exe) != L"m";  // se passe du moteur
+            const wchar_t* rien = vitre ? enPause() ? tr(L"En pause") : tr(L"Actif") : tr(L"Prêt, rien à y appliquer");
+            if (it != suivis.end()) { neuf[exe] = !actifs ? rien : it->second.ancien ? tr(L"Ancienne version : redémarrez ce logiciel") : !it->second.pret ? tr(L"Connexion...") : enPause() ? tr(L"En pause") : tr(L"Actif"); continue; }
+            if (!actifs) { neuf[exe] = rien; continue; }
             HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
             BOOL w32 = FALSE;
             if (!p) { neuf[exe] = tr(L"Lancé en administrateur : inaccessible"); continue; }
-            if (IsWow64Process(p, &w32) && w32) { neuf[exe] = tr(L"Logiciel 32 bits : non pris en charge"); CloseHandle(p); continue; }
+            if (IsWow64Process(p, &w32) && w32) { neuf[exe] = vitre ? tr(L"Logiciel 32 bits : fenêtres en verre seulement") : tr(L"Logiciel 32 bits : non pris en charge"); CloseHandle(p); continue; }
             HANDLE e = OpenEventW(SYNCHRONIZE, FALSE, nomEvenement(pid).c_str());  // déjà connecté par un lancement précédent
             DWORD fil = e ? 0 : filFenetre(pid);
             HHOOK h = fil && chargerMoteur() ? SetWindowsHookExW(WH_GETMESSAGE, entree, moteur, fil) : nullptr;
@@ -254,10 +260,24 @@ static void interrupteur(int x, int y, const std::wstring& cle, bool on, std::fu
     rond(x + 3 * E + a * 18 * E, y + 3 * E, 20 * E, 20 * E, 10 * E, BLANC, 1);
     if (f) zone(rect(x - S(8), y - S(8), S(60), S(42)), f);
 }
+static void menuComplet() {  // l'Explorateur de Windows 11 dessine son petit menu lui-même : seul le menu complet peut passer en verre
+    if (allume(L"menus.classique") || !allume(L"cible.explorer.exe")) return;
+    regler(L"menus.classique", L"1");
+    alerte = tr(L"Menu complet allumé aussi : l'Explorateur en a besoin.");
+}
 static void bascule(const std::wstring& cle) {
     bool mat = cle == L"fenetres.matiere";
     regler(cle, allume(cle) ? (mat ? L"aucune" : L"0") : mat ? L"acrylique" : L"1");
+    if (cle == L"menus.actif" && allume(cle)) menuComplet();
     surveiller();
+}
+static void verreLiquide(const std::wstring& ou) {  // remet l'apparence d'origine, sans toucher au reste
+    for (auto k : {L"style", L"teinte", L"opacite", L"flou", L"saturation", L"liquide", L"lisere", L"arrondi", L"ombre", L"taille", L"zoom", L"espace", L"tuiles"}) {
+        std::wstring n = ou + k;
+        for (auto& d : kDefauts) if (n == d.nom) ecrireValeur(n, d.valeur);
+    }
+    changement(ou + L"style");
+    redessiner();
 }
 static void carte(int x, int y, int l, int h) { rond((float)x, (float)y, (float)l, (float)h, 14 * E, BLANC, .07f, .10f); }
 static int ligneBascule(int x, int y, int l, const wchar_t* cle, const wchar_t* t, const wchar_t* s) {
@@ -491,6 +511,7 @@ static void basculeDemarrage() {
 // ----------------------------------------------- Thèmes, partage, mémoire
 struct Theme { const wchar_t* nom; COLORREF a, b; const wchar_t* v; };
 static const Theme kThemes[] = {
+    {L"Liquide", RGB(26, 29, 38), RGB(61, 134, 255), L"style=sombre;teinte=auto;opacite=70;flou=7;saturation=0;liquide=35;lisere=50;arrondi=14;couleur=#3D86FF;styleSurvol=plein"},
     {L"Minuit", RGB(24, 28, 44), RGB(61, 134, 255), L"style=sombre;teinte=auto;opacite=62;flou=14;saturation=35;liquide=60;lisere=50;arrondi=14;couleur=#3D86FF;styleSurvol=plein"},
     {L"Givre", RGB(236, 241, 248), RGB(100, 116, 139), L"style=clair;teinte=auto;opacite=58;flou=22;saturation=50;liquide=40;lisere=70;arrondi=16;couleur=#3D86FF;styleSurvol=plein"},
     {L"Cristal", RGB(120, 170, 210), RGB(255, 255, 255), L"style=transparent;teinte=auto;opacite=30;flou=5;saturation=60;liquide=100;lisere=85;arrondi=20;couleur=#FFFFFF;styleSurvol=verre"},
@@ -685,6 +706,8 @@ static void copierDiagnostic() {
     redessiner();
 }
 
+#include "vitre.cpp"
+
 // ------------------------------------------- Fenêtres, depuis l'appli seule
 static HWINEVENTHOOK g_evA, g_evB;
 static HWND g_active;
@@ -734,7 +757,7 @@ static void majRaccourcisFenetres() {
 }
 static void remettreFenetres() {  // opacité et premier plan réglés au clavier
     EnumWindows([](HWND h, LPARAM) -> BOOL {
-        if (GetPropW(h, L"WinShiftOpacite")) { SetWindowLongW(h, GWL_EXSTYLE, GetWindowLongW(h, GWL_EXSTYLE) & ~WS_EX_LAYERED); RemovePropW(h, L"WinShiftOpacite"); }
+        if (GetPropW(h, L"WinShiftOpacite") && !estVitre(h)) { SetWindowLongW(h, GWL_EXSTYLE, GetWindowLongW(h, GWL_EXSTYLE) & ~WS_EX_LAYERED); RemovePropW(h, L"WinShiftOpacite"); }
         if (GetPropW(h, L"WinShiftDevant")) { SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); RemovePropW(h, L"WinShiftDevant"); }
         return TRUE;
     }, 0);
@@ -757,7 +780,7 @@ static void raccourciFenetre(int i) {
         if ((ex & WS_EX_LAYERED) && !nous) return;  // le logiciel gère lui-même sa transparence
         int o = nous ? (int)(INT_PTR)GetPropW(h, L"WinShiftOpacite") : 100;
         o = std::clamp(o + (i == 2 ? 10 : -10), 30, 100);
-        if (o == 100) { SetWindowLongW(h, GWL_EXSTYLE, ex & ~WS_EX_LAYERED); RemovePropW(h, L"WinShiftOpacite"); return; }
+        if (o == 100 && !estVitre(h)) { SetWindowLongW(h, GWL_EXSTYLE, ex & ~WS_EX_LAYERED); RemovePropW(h, L"WinShiftOpacite"); return; }
         SetWindowLongW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
         SetLayeredWindowAttributes(h, 0, (BYTE)(o * 255 / 100), LWA_ALPHA);
         SetPropW(h, L"WinShiftOpacite", (HANDLE)(INT_PTR)o);
@@ -777,6 +800,7 @@ static int contenu(int x, int y, int l) {
         y = ligneCurseur(x, y, l, L"dock.espace", tr(L"Espace entre les icônes"), 20, 2);
         y = ligneCurseur(x, y, l, L"dock.marge", tr(L"Distance du bord"), 40);
         y = section(x, y, l, tr(L"VERRE"));
+        y = ligneBouton(x, y, l, tr(L"Verre liquide"), tr(L"Le réglage d'origine : sombre, transparent, à peine flouté"), tr(L"Appliquer"), [] { verreLiquide(L"dock."); });
         y = ligneBouton(x, y, l, tr(L"Même style que les menus"), tr(L"Copie le style, la teinte, le flou et les couleurs"), tr(L"Copier"), [] {
             for (auto k : {L"style", L"teinte", L"opacite", L"flou", L"saturation", L"liquide", L"lisere", L"couleur"}) ecrireValeur(std::wstring(L"dock.") + k, lireValeur(std::wstring(L"menus.") + k));
             changement(L"dock.style");
@@ -793,6 +817,7 @@ static int contenu(int x, int y, int l) {
         y = ligneBascule(x, y, l, L"dock.ombre", tr(L"Ombre"), tr(L"Détache la barre du fond"));
         y = ligneBascule(x, y, l, L"dock.direct", tr(L"Fond en direct"), tr(L"Montre aussi les fenêtres et vidéos derrière. Consomme plus, et cache la barre des captures d'écran"));
         y = section(x, y, l, tr(L"ICÔNES"));
+        y = ligneBascule(x, y, l, L"dock.tuiles", tr(L"Icônes sur verre"), tr(L"Chaque icône posée sur une petite plaque de verre"));
         y = ligneCurseur(x, y, l, L"dock.zoom", tr(L"Zoom au survol"), 100, 0, L" %");
         y = ligneChoix(x, y, l, L"dock.indicateur", tr(L"Applis ouvertes"), {{L"points", tr(L"Points")}, {L"traits", tr(L"Traits")}, {L"aucun", tr(L"Rien")}});
         y = ligneCouleur(x, y, l, L"dock.couleur", tr(L"Couleur de l'appli active"), {L"#3D86FF", L"#8B5CF6", L"#EC4899", L"#F97316", L"#22A35A", L"#FFFFFF"});
@@ -813,12 +838,14 @@ static int contenu(int x, int y, int l) {
         y = ligneBascule(x, y, l, L"dock.raccourci", tr(L"Raccourci Ctrl + Alt + Espace"), tr(L"Ouvre le lanceur d'applis depuis n'importe où"));
         y = section(x, y, l, tr(L"BULLES"));
         y = ligneBascule(x, y, l, L"dock.musique", tr(L"Musique"), tr(L"Titre, pochette et commandes, pour Spotify, YouTube et les autres"));
+        y = ligneBascule(x, y, l, L"dock.musiqueBoutons", tr(L"Boutons de musique dans la barre"), tr(L"Précédent, lecture et suivant, à la place des petites barres animées"));
         y = ligneBascule(x, y, l, L"dock.discord", tr(L"Appel Discord"), tr(L"Une bulle verte avec la durée, quand Discord utilise votre micro"));
     } else if (page == 0) {
         struct { const wchar_t *cle, *t, *s; int p; } M[] = {
             {L"dock.actif", tr(L"Barre des tâches en verre"), tr(L"Vos applis, un lanceur, un centre de contrôle, la musique."), 6},
             {L"menus.actif", tr(L"Menus en verre"), tr(L"Le clic droit en verre liquide."), 1},
             {L"menus.classique", tr(L"Menu complet de Windows 11"), tr(L"Toutes les entrées du clic droit, sans « Afficher plus d'options »."), 1},
+            {L"fenetres.verre", tr(L"Fenêtres en verre"), tr(L"L'Explorateur de fichiers en entier, transparent et flouté."), 2},
             {L"fenetres.coins", tr(L"Forme des coins"), tr(L"Arrondis, petits arrondis ou carrés."), 2},
             {L"fenetres.lisere", tr(L"Liseré des fenêtres"), tr(L"Un fin contour, dans la couleur de votre choix."), 2},
             {L"fenetres.matiere", tr(L"Barre de titre en verre"), tr(L"Verre dépoli ou Mica derrière la barre de titre."), 2},
@@ -830,7 +857,7 @@ static int contenu(int x, int y, int l) {
             texte(m.s, rect(x + S(18), y + S(32), l - S(220), S(19)), fPetit, GRIS);
             int p = m.p;
             g_contexte = m.t;
-            bouton(rect(x + l - S(190), y + S(15), S(110), S(30)), tr(L"Personnaliser"), false, [p] { page = p; defil = 0; redessiner(); });
+            bouton(rect(x + l - S(190), y + S(15), S(110), S(30)), tr(L"Personnaliser"), false, [p] { allerPage(p); });
             std::wstring c = m.cle;
             interrupteur(x + l - S(62), y + S(17), c, actif(m.cle), [c] { bascule(c); }, m.t);
             y += S(69);
@@ -838,7 +865,7 @@ static int contenu(int x, int y, int l) {
     } else if (page == 1) {
         int droite = S(300), g = l - droite - S(18), ap = x + g + S(18), y0 = y;
         y = ligneBascule(x, y, g, L"menus.actif", tr(L"Menus en verre"), tr(L"Allume ou éteint l'effet"));
-        y = ligneBascule(x, y, g, L"menus.classique", tr(L"Menu complet de Windows 11"), tr(L"Sans « Afficher plus d'options »"));
+        y = ligneBascule(x, y, g, L"menus.classique", tr(L"Menu complet de Windows 11"), tr(L"Indispensable au verre dans l'Explorateur"));
         y = ligneThemes(x, y, g);
         y = section(x, y, g, tr(L"VERRE"));
         y = ligneChoix(x, y, g, L"menus.style", tr(L"Style"), {{L"sombre", tr(L"Sombre")}, {L"clair", tr(L"Clair")}, {L"transparent", tr(L"Transparent")}, {L"auto", tr(L"Auto")}});
@@ -889,6 +916,9 @@ static int contenu(int x, int y, int l) {
         apercu(ap, ya, droite, S(380));
         texte(actif(L"menus.actif") ? tr(L"Aperçu en direct") : tr(L"Aperçu (effet éteint pour l'instant)"), rect(ap, ya + S(386), droite, S(22)), fPetit, GRIS, DT_CENTER);
     } else if (page == 2) {
+        y = ligneBascule(x, y, l, L"fenetres.verre", tr(L"Fenêtres en verre"), tr(L"L'Explorateur et les logiciels choisis laissent voir le fond, flouté"));
+        y = ligneCurseur(x, y, l, L"fenetres.verreForce", tr(L"Transparence"), 60, 5, L" %");
+        y = section(x, y, l, tr(L"CADRE"));
         y = ligneChoix(x, y, l, L"fenetres.coins", tr(L"Forme des coins"), {{L"0", tr(L"Éteint")}, {L"1", tr(L"Arrondis")}, {L"2", tr(L"Petits arrondis")}, {L"3", tr(L"Carrés")}});
         y = ligneBascule(x, y, l, L"fenetres.lisere", tr(L"Liseré des fenêtres"), tr(L"Un fin contour autour de chaque fenêtre"));
         y = ligneCouleur(x, y, l, L"fenetres.couleurLisere", tr(L"Couleur du liseré"), {L"#8A8F99", L"#FFFFFF", L"#3D86FF", L"#8B5CF6", L"#EC4899", L"#22A35A"});
@@ -1048,8 +1078,7 @@ static bool clavier(WPARAM w) {  // vrai si la touche a servi à la navigation
     if (w == VK_TAB && ctrl) {
         static const int P[] = {0, 6, 1, 2, 3, 4, 5};
         int i = (int)(std::find(P, P + 7, page) - P);
-        page = P[(i + (maj ? 6 : 1)) % 7];
-        defil = 0;
+        allerPage(P[(i + (maj ? 6 : 1)) % 7]);
         g_focus.clear();
     } else if (w == VK_TAB && !o.empty()) {
         int n = (int)o.size();
@@ -1109,7 +1138,7 @@ static void peindre(HDC ecran, int l, int h) {
     const wchar_t* N[] = {tr(L"Accueil"), tr(L"Menus"), tr(L"Fenêtres"), tr(L"Programmes"), tr(L"Performances"), tr(L"Options"), tr(L"Barre des tâches")};
     static const int ORDRE[] = {0, 6, 1, 2, 3, 4, 5};
     int n = nbActifs();
-    std::wstring sous[] = {n ? std::to_wstring(n) + (n > 1 ? tr(L" effets allumés") : tr(L" effet allumé")) : tr(L"Tout est éteint. Allumez ce que vous voulez."), tr(L"Personnalisez le clic droit."), tr(L"Barres de titre et contours."), tr(L"Où les effets s'appliquent."), tr(L"Mémoire et mode jeu."), tr(L"Démarrage, partage et remise à zéro."), tr(L"Remplace celle de Windows, ou s'ajoute à elle.")};
+    std::wstring sous[] = {n ? std::to_wstring(n) + (n > 1 ? tr(L" effets allumés") : tr(L" effet allumé")) : tr(L"Tout est éteint. Allumez ce que vous voulez."), tr(L"Personnalisez le clic droit."), tr(L"Verre, barres de titre et contours."), tr(L"Où les effets s'appliquent."), tr(L"Mémoire et mode jeu."), tr(L"Démarrage, partage et remise à zéro."), tr(L"Remplace celle de Windows, ou s'ajoute à elle.")};
     if (enPause()) sous[0] = g_pauseJeu ? tr(L"En pause : une appli est en plein écran.") : tr(L"En pause : Ctrl + Alt + V pour reprendre.");
     bool couper = page == 0 && n;
     g_groupe = 1;
@@ -1125,7 +1154,7 @@ static void peindre(HDC ecran, int l, int h) {
         if (i == page || sur(r)) rond((float)r.left, (float)r.top, (float)(r.right - r.left), 38 * E, 11 * E, i == page ? BLEU : BLANC, i == page ? .95f : .08f, i == page ? .2f : 0);
         texte(N[i], rect(r.left + S(14), r.top, S(150), S(38)), i == page ? fGras : fNormal, i == page ? BLANC : GRIS);
         decrire(N[i], ROLE_SYSTEM_PAGETAB, i == page ? STATE_SYSTEM_SELECTED : 0);
-        zone(r, [i] { page = i; defil = 0; redessiner(); });
+        zone(r, [i] { allerPage(i); });
     }
     if (!g_focus.empty()) for (size_t i = 0; i < zones.size(); i++) {
         Zone& z = zones[i];
@@ -1177,7 +1206,7 @@ static void icone() {
 static void adapterMinuteur() {
     // Surveillance rapide fenêtre ouverte, lente ensuite, arrêtée s'il n'y a rien à surveiller
     static UINT avant = 0;
-    UINT t = IsWindowVisible(W) ? 1500 : besoinMoteur() || !suivis.empty() || actif(L"options.pauseJeu") || actif(L"options.ecoBatterie") ? 4000 : 0;
+    UINT t = IsWindowVisible(W) ? 1500 : besoinMoteur() || !suivis.empty() || allume(L"fenetres.verre") || actif(L"options.pauseJeu") || actif(L"options.ecoBatterie") ? 4000 : 0;
     if (t == avant) return;
     avant = t;
     if (t) SetTimer(W, 1, t, nullptr); else KillTimer(W, 1);
@@ -1186,7 +1215,7 @@ static void montrer() { ShowWindow(W, IsIconic(W) ? SW_RESTORE : SW_SHOW); SetFo
 static LRESULT CALLBACK procAppli(HWND h, UINT m, WPARAM w, LPARAM l) {
     static UINT msgCoquille = RegisterWindowMessageW(L"SHELLHOOK");
     if (m == msgBarre && m) { icone(); if (barre::g_enMarche && GetTickCount64() - barre::g_annonce > 5000) { barre::arreter(); barre::reglage(L"dock.actif", h); } return 0; }
-    if (m == msgCoquille && m) { barre::coquille(w, l); return 0; }
+    if (m == msgCoquille && m) { if (w == 1) vitreNeuve(); barre::coquille(w, l); return 0; }
     switch (m) {
         case WM_PAINT: {
             PAINTSTRUCT p;
@@ -1280,8 +1309,9 @@ static LRESULT CALLBACK procAppli(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (!dit) { dit = true; notifier(tr(L"WinShift reste actif"), tr(L"Clic droit sur l'icône près de l'horloge pour quitter.")); }
             return 0;
         }
-        case WM_ENDSESSION: if (w) { barre::arreter(); ecrireValeur(L"appli.pid", L"0"); } return 0;
+        case WM_ENDSESSION: if (w) { majVitres(true); barre::arreter(); ecrireValeur(L"appli.pid", L"0"); } return 0;
         case WM_DESTROY: {
+            majVitres(true);
             barre::arreter();
             remettreFenetres();
             Reglages r = reglages();
@@ -1338,6 +1368,12 @@ int WINAPI wWinMain(HINSTANCE i, HINSTANCE, PWSTR, int) {
     majRaccourci();
     barre::ouvrirReglages = [] { page = 6; defil = 0; montrer(); };
     if (lireValeur(L"dock.etatWindows") != L"-" && !allume(L"dock.actif") && !lireValeur(L"dock.etatWindows").empty()) barre::barreWindows(true);
+    if (lireRegistre(L"appli.version") != VERSION) {  // première ouverture après une mise à jour
+        bool ancienne = !lireRegistre(L"appli.pid").empty() && lireRegistre(L"appli.version").empty() && !lireRegistre(L"dock.epingles").empty();
+        ecrireValeur(L"appli.version", VERSION);
+        if (ancienne) verreLiquide(L"dock.");  // la barre a changé de verre : on repart de sa nouvelle apparence
+        if (allume(L"menus.actif")) menuComplet();
+    }
     toutChanger();
     surveiller();
     MSG m;

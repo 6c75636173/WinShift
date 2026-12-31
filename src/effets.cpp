@@ -295,7 +295,7 @@ static Palette palette(const Reglages& r) {
         bool clair = (GetRValue(c) * .299f + GetGValue(c) * .587f + GetBValue(c) * .114f) > 140;
         s = clair ? Style::Clair : s == Style::Clair ? Style::Sombre : s;
     }
-    COLORREF t = r.teintePerso ? r.teinte : s == Style::Clair ? RGB(246, 248, 251) : RGB(22, 24, 30);
+    COLORREF t = r.teintePerso ? r.teinte : s == Style::Clair ? RGB(246, 248, 251) : RGB(15, 17, 23);
     if (s == Style::Clair) return {t, RGB(24, 27, 33), RGB(104, 110, 121), RGB(0, 0, 0), o, .70f, true};
     return {t, RGB(255, 255, 255), RGB(172, 178, 188), RGB(255, 255, 255), s == Style::Transparent ? o * .35f : o, s == Style::Transparent ? .48f : .36f, false};
 }
@@ -355,9 +355,9 @@ static void verre(Image& fond, Image& sortie, int m, int l, int h, float ech, co
             p.dx = -nx * e;
             p.dy = -ny * e;
         }
-        // liseré : plus vif en haut à gauche et en bas à droite, comme une lumière rasante
-        float lis = std::clamp(1.35f * ech + d, 0.f, 1.f), dir = std::fabs(nx * .45f + ny * .89f);
-        p.a = std::min(1.f, bordClair * (lis * (.26f + .44f * dir) + std::clamp(1 + d / (9 * ech), 0.f, 1.f) * .07f));
+        // liseré fin et régulier, un peu plus vif en bas, et une lueur douce juste à l'intérieur
+        float lis = std::clamp(1.4f * ech + d, 0.f, 1.f), g = std::clamp(1 + d / (11 * ech), 0.f, 1.f);
+        p.a = std::min(1.f, bordClair * (lis * (.215f + .03f * std::fabs(ny) + .09f * std::max(0.f, ny)) + g * g * .055f));
         return p;
     };
     auto colorer = [&](const Point& p, uint32_t q, int x, int y) {
@@ -1268,7 +1268,7 @@ static void attribut(HWND h, DWORD a, DWORD v) { DwmSetWindowAttribute_Orig(h, a
 
 static bool fenetreNormale(HWND h) {
     LONG st = GetWindowLongW(h, GWL_STYLE), ex = GetWindowLongW(h, GWL_EXSTYLE);
-    return (st & WS_CAPTION) == WS_CAPTION && !(st & WS_CHILD) && !(ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED));
+    return (st & WS_CAPTION) == WS_CAPTION && !(st & WS_CHILD) && !(ex & WS_EX_TOOLWINDOW) && (!(ex & WS_EX_LAYERED) || GetPropW(h, L"WinShiftOpacite"));  // transparente, mais par nos soins
 }
 
 static void styler(HWND h, const Reglages& r) {

@@ -244,7 +244,8 @@ static Image iconeFenetre(HWND w, int cote) {
 }
 
 // ------------------------------------------------------------ Fond d'écran
-static Image fluxVersImage(IStream* flux, const wchar_t* fichier, int l, int h, const RECT* zone) {
+enum { REMPLIR, AJUSTER, ETIRER, CENTRER };  // façons de placer un fond d'écran
+static Image fluxVersImage(IStream* flux, const wchar_t* fichier, int l, int h, const RECT* zone, int place = REMPLIR, COLORREF autour = 0) {
     // Décode en remplissant l x h, et ne garde que « zone » si elle est donnée
     Image im;
     Com<IWICImagingFactory> f;
@@ -257,29 +258,59 @@ static Image fluxVersImage(IStream* flux, const wchar_t* fichier, int l, int h, 
     UINT w = 0, v = 0;
     if (FAILED(r) || FAILED(d->GetFrame(0, &t)) || FAILED(t->GetSize(&w, &v)) || !w || !v || FAILED(f->CreateFormatConverter(&c)) ||
         FAILED(c->Initialize(t, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) || FAILED(f->CreateBitmapScaler(&e))) return im;
-    double k = std::max((double)l / w, (double)h / v);
-    UINT L = std::max(l, (int)(w * k + .5)), H = std::max(h, (int)(v * k + .5));
+    double kx = (double)l / w, ky = (double)h / v;
+    if (place == REMPLIR) kx = ky = std::max(kx, ky);
+    if (place == AJUSTER) kx = ky = std::min(kx, ky);
+    if (place == CENTRER) kx = ky = 1;
+    int L = std::max(1, (int)(w * kx + .5)), H = std::max(1, (int)(v * ky + .5));
     if (FAILED(e->Initialize(c, L, H, WICBitmapInterpolationModeFant))) return im;
-    RECT z = zone ? *zone : RECT{0, 0, l, h};
-    WICRect q{(INT)(L - l) / 2 + z.left, (INT)(H - h) / 2 + z.top, z.right - z.left, z.bottom - z.top};
-    if (q.X < 0 || q.Y < 0 || q.Width < 1 || q.Height < 1 || q.X + q.Width > (INT)L || q.Y + q.Height > (INT)H) return im;
-    im.taille(q.Width, q.Height);
-    if (FAILED(e->CopyPixels(&q, q.Width * 4, (UINT)im.p.size() * 4, (BYTE*)im.p.data()))) return Image();
-    for (auto& p : im.p) p |= 0xFF000000;
+    RECT z = zone ? *zone : RECT{0, 0, l, h}, q, entier{0, 0, L, H};
+    im.taille(z.right - z.left, z.bottom - z.top);
+    std::fill(im.p.begin(), im.p.end(), pre(autour, 1));
+    OffsetRect(&z, (L - l) / 2, (H - h) / 2);
+    if (!IntersectRect(&q, &z, &entier)) return im;
+    WICRect lu{q.left, q.top, q.right - q.left, q.bottom - q.top};
+    std::vector<uint32_t> pix((size_t)lu.Width * lu.Height);
+    if (FAILED(e->CopyPixels(&lu, lu.Width * 4, (UINT)pix.size() * 4, (BYTE*)pix.data()))) return Image();
+    for (int y = 0; y < lu.Height; y++) for (int x = 0; x < lu.Width; x++) im.en(q.left - z.left + x, q.top - z.top + y) = pix[(size_t)y * lu.Width + x] | 0xFF000000;
     return im;
 }
 static Image morceauFondEcran(const RECT& ecran, const RECT& zone) {
-    wchar_t f[MAX_PATH] = L"";
-    SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, f, 0);
-    RECT z = zone;
-    OffsetRect(&z, -ecran.left, -ecran.top);
-    Image im;
-    if (f[0]) im = fluxVersImage(nullptr, f, ecran.right - ecran.left, ecran.bottom - ecran.top, &z);
-    if (!im.l) {
-        im.taille(z.right - z.left, z.bottom - z.top);
-        COLORREF c = GetSysColor(COLOR_DESKTOP);
-        std::fill(im.p.begin(), im.p.end(), pre(c, 1));
+    RECT z, tout = ecran;
+    if (!IntersectRect(&z, &zone, &ecran)) return Image();  // ne jamais demander un morceau hors de l'écran
+    std::wstring f;
+    int place = REMPLIR;
+    COLORREF autour = GetSysColor(COLOR_DESKTOP);
+    {   // chaque écran peut avoir sa propre image
+        Com<IDesktopWallpaper> b;
+        UINT n = 0;
+        if (SUCCEEDED(CoCreateInstance(__uuidof(DesktopWallpaper), nullptr, CLSCTX_ALL, IIDP(b))) && b.p && SUCCEEDED(b->GetMonitorDevicePathCount(&n))) {
+            DESKTOP_WALLPAPER_POSITION p = DWPOS_FILL;
+            for (UINT i = 0; i < n && f.empty(); i++) {
+                PWSTR id = nullptr, w = nullptr;
+                RECT r{};
+                if (SUCCEEDED(b->GetMonitorDevicePathAt(i, &id)) && id && SUCCEEDED(b->GetMonitorRECT(id, &r)) && EqualRect(&r, &ecran) && SUCCEEDED(b->GetWallpaper(id, &w)) && w) f = w;
+                CoTaskMemFree(id);
+                CoTaskMemFree(w);
+            }
+            if (SUCCEEDED(b->GetPosition(&p))) place = p == DWPOS_FIT ? AJUSTER : p == DWPOS_STRETCH ? ETIRER : p == DWPOS_CENTER || p == DWPOS_TILE ? CENTRER : REMPLIR;
+            if (p == DWPOS_SPAN) {
+                tout.left = GetSystemMetrics(SM_XVIRTUALSCREEN); tout.top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                tout.right = tout.left + GetSystemMetrics(SM_CXVIRTUALSCREEN); tout.bottom = tout.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            }
+            b->GetBackgroundColor(&autour);
+        }
     }
+    if (f.empty()) { wchar_t c[MAX_PATH] = L""; SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, c, 0); f = c; }
+    OffsetRect(&z, -tout.left, -tout.top);
+    Image im;
+    if (!f.empty()) im = fluxVersImage(nullptr, f.c_str(), tout.right - tout.left, tout.bottom - tout.top, &z, place, autour);
+    if (!im.l) {  // l'image d'origine a été déplacée : Windows en garde une copie
+        wchar_t c[MAX_PATH] = L"";
+        ExpandEnvironmentStringsW(L"%APPDATA%\\Microsoft\\Windows\\Themes\\TranscodedWallpaper", c, MAX_PATH);
+        if (GetFileAttributesW(c) != INVALID_FILE_ATTRIBUTES) im = fluxVersImage(nullptr, c, tout.right - tout.left, tout.bottom - tout.top, &z, place, autour);
+    }
+    if (!im.l) { im.taille(z.right - z.left, z.bottom - z.top); std::fill(im.p.begin(), im.p.end(), pre(autour, 1)); }
     return im;
 }
 
@@ -304,6 +335,16 @@ static void reglerVolume(float f) { if (auto v = sortieAudio(); v.p) { v->SetMas
 // Pendant un glissement, seule la dernière valeur part vers Windows, sans faire attendre le dessin
 static std::atomic<int> g_volumeVoulu{-1};
 static void demanderVolume(float f) { if (g_volumeVoulu.exchange((int)(std::clamp(f, 0.f, 1.f) * 1000 + .5f)) < 0) enFond([] { int v = g_volumeVoulu.exchange(-1); if (v >= 0) reglerVolume(v / 1000.f); }, true); }
+static Com<IAudioEndpointVolume> entreeAudio() {  // le micro utilisé pour les appels
+    Com<IMMDeviceEnumerator> e;
+    Com<IMMDevice> d;
+    Com<IAudioEndpointVolume> v;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IIDP(e))) && SUCCEEDED(e->GetDefaultAudioEndpoint(eCapture, eCommunications, &d)))
+        d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, v.v());
+    return v;
+}
+static int microCoupe() { BOOL m = FALSE; auto v = entreeAudio(); return v.p && SUCCEEDED(v->GetMute(&m)) ? m != FALSE : -1; }
+static void couperMicro(bool oui) { if (auto v = entreeAudio(); v.p) v->SetMute(oui, nullptr); }
 static void basculerMuet() { bool m; if (lireVolume(&m) >= 0) sortieAudio()->SetMute(!m, nullptr); }
 
 static std::wstring exeDe(DWORD pid) {
@@ -382,7 +423,9 @@ template <class... A> static HRESULT appel(IUnknown* o, int rang, A... a) {
     using F = HRESULT(STDMETHODCALLTYPE*)(IUnknown*, A...);
     return ((F)(*(void***)o)[rang])(o, a...);
 }
-struct Musique { bool la = false, joue = false; std::wstring titre, artiste, source; Image pochette; };
+struct Musique { bool la = false, joue = false; std::wstring titre, artiste, source; Image pochette; double duree = 0, ou = 0; LONGLONG quand = 0; };  // durée et position en secondes
+static LONGLONG maintenant() { FILETIME f; GetSystemTimeAsFileTime(&f); return ((LONGLONG)f.dwHighDateTime << 32) | f.dwLowDateTime; }
+static double positionMusique(const Musique& m) { return std::clamp(m.ou + (m.joue && m.quand ? (maintenant() - m.quand) / 1e7 : 0), 0., std::max(m.duree, 0.)); }
 enum { M_PRECEDENT = 17, M_LECTURE = 20, M_SUIVANT = 16 };
 static CRITICAL_SECTION g_csMusique;
 static std::shared_ptr<const Musique> g_musique = std::make_shared<Musique>();
@@ -435,6 +478,13 @@ static DWORD WINAPI filMusique(void*) {
                     m.source = texteWinrt(s, 6);
                     m.joue = etat == 4;
                     m.la = !m.titre.empty();
+                    Com<IUnknown> temps;  // début, fin, position et moment du relevé
+                    LONGLONG debut = 0, fin = 0, ou = 0, quand = 0;
+                    if (SUCCEEDED(appel(s, 8, (void**)&temps)) && temps.p && SUCCEEDED(appel(temps, 6, &debut)) && SUCCEEDED(appel(temps, 7, &fin)) && SUCCEEDED(appel(temps, 10, &ou)) && SUCCEEDED(appel(temps, 11, &quand)) && fin > debut) {
+                        m.duree = (fin - debut) / 1e7;
+                        m.ou = (ou - debut) / 1e7;
+                        m.quand = quand > 0 && std::llabs(maintenant() - quand) < 864000000000LL ? quand : 0;  // certains logiciels ne datent pas leur relevé
+                    }
                 }
                 EnterCriticalSection(&g_csMusique);
                 auto avant = g_musique;
@@ -450,7 +500,7 @@ static DWORD WINAPI filMusique(void*) {
                 if (meme && !m.pochette.l) m.pochette = avant->pochette;
             }
             EnterCriticalSection(&g_csMusique);
-            bool change = m.la != g_musique->la || m.joue != g_musique->joue || m.titre != g_musique->titre || m.artiste != g_musique->artiste || m.pochette.l != g_musique->pochette.l;
+            bool change = m.la != g_musique->la || m.joue != g_musique->joue || m.titre != g_musique->titre || m.artiste != g_musique->artiste || m.pochette.l != g_musique->pochette.l || std::fabs(m.duree - g_musique->duree) > .5 || std::fabs(positionMusique(m) - positionMusique(*g_musique)) > 1.5;
             if (change) g_musique = std::make_shared<Musique>(std::move(m));
             LeaveCriticalSection(&g_csMusique);
             if (change) PostMessageW(g_avertir, WM_MUSIQUE, 0, 0);

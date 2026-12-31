@@ -1,5 +1,32 @@
 # Nouveautés
 
+## 2.4.0
+
+### Ajouts
+
+- **Nouveau verre pour la barre** : sombre, transparent, à peine flouté, avec un fin contour. La barre se bombe au-dessus de l'icône survolée, et chaque icône a sa petite plaque de verre
+- **Panneaux liquides** : ils sortent de leur bouton comme une goutte, s'en détachent, puis y retournent
+- Trois nouveaux panneaux : calendrier, musique et appel Discord, avec le micro et le volume
+- **Fenêtres en verre** : l'Explorateur de fichiers en entier, et les logiciels de votre choix, avec une transparence réglable
+- La batterie a sa place dans la barre, et la bulle de musique s'anime pendant la lecture
+- Thème de menu « Liquide », et bouton « Verre liquide » pour donner cette apparence à la barre
+
+### Corrections
+
+- La barre pouvait afficher une couleur unie au lieu du fond d'écran, selon la taille de l'image et de l'écran
+- Le verre du clic droit ne s'appliquait pas dans l'Explorateur de fichiers sans « Menu complet de Windows 11 » : les deux s'allument maintenant ensemble
+- Les fonds d'écran ajustés, étirés, centrés ou étendus sur plusieurs écrans sont pris en compte
+- Avec le masquage automatique, la barre restait affichée au démarrage
+- Après un arrêt brutal de WinShift, Windows gardait la place de l'ancienne barre et la nouvelle s'affichait trop haut
+- La barre reprend sa place quand une autre barre arrive en bas de l'écran ou s'en va
+- L'ancien panneau pouvait laisser une trace dans le verre du suivant
+- Sur un petit écran, les volumes par logiciel pouvaient recouvrir les boutons du bas
+
+### Changements
+
+- Après la mise à jour, la barre prend une fois la nouvelle apparence. Vos applis épinglées et vos autres réglages sont conservés
+- Les boutons de musique de la barre laissent leur place au panneau. Une option les remet
+
 ## 2.3.0
 
 ### Animations
